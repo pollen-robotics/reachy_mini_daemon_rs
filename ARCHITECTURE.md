@@ -1,0 +1,347 @@
+# Architecture
+
+The living design doc. Any decision that changes the process layout, a
+pipeline, the wire contract or the migration path updates this file in the
+same commit.
+
+## Context
+
+`reachy_mini_gst` proved the idea: recorded moves, gotos, IK/FK, face tracking
+and the motor bus all run as unitary GStreamer elements, at a steady 50 Hz, on
+the Wireless robot. This repo is the whole daemon on that model. Pierre's
+`daemon-rs` (4.3k lines, April 2026, one squashed commit) is a tokio +
+motor-thread prototype with a protocol-compatible `/ws/sdk`, `webrtcsink`
+media and an HF central relay, but no apps, sounds, sim or Lite. We keep the
+pipeline model at the core and reuse his protocol port and fixtures.
+
+**Hard requirement:** drop-in compatibility with today's clients. Python SDK
+(`ws://host:8000/ws/sdk`, local IPC camera socket or WebRTC on :8443 with
+`meta name=reachymini`), JS SDK (WebRTC `data` + `pose` channels through the
+HF central relay, JSON-RPC multiplexed, `message_chunk` framing), and the apps
+that build on them (conversation app, desktop and mobile apps' REST calls).
+Nothing in the SDKs changes.
+
+**Scope decisions:** Wireless robot first (Lite/desktop OS later); apps
+manager, HF OAuth, wifi/update/cache stay Python for now as a sidecar; MuJoCo
+and Placo (gravity compensation, collision) are out of scope,
+`set_gravity_compensation` answers the error the analytical engine already
+gives.
+
+Sizing of the Python daemon: ~30k lines daemon-side. Media 7.1k, `Backend`
+3.2k, routers 4.6k, apps + HF auth 1.9k, wireless-only 2k, BLE 1.6k (separate
+process, untouched).
+
+## Process layout
+
+One binary `reachy-mini-daemon`, **one event loop: GLib's**. No tokio, no
+axum.
+
+- **GStreamer pipelines** on their own threads: MOTOR (long-lived), TRACKING
+  (on demand), MEDIA (camera/audio/WebRTC), per-sound `playbin`s, per-peer
+  playback. All pipelines share the `SystemClock` and one base time so running
+  times agree.
+- **GLib `MainLoop` on the main thread** runs everything that waits on a
+  socket or a timer: the HTTP/WebSocket server (**libsoup 3 `SoupServer`** on
+  :8000), the central relay (`SoupSession` SSE + POST,
+  `websocket_connect_async` to the local signalling), TURN refresh, the sidecar
+  proxy (`SoupSession` client, WS bridged), journalctl readers
+  (`gio::Subprocess`), the 1 Hz status and 33 ms pose timers
+  (`glib::timeout_add_local`), the idle reset, mDNS (avahi over
+  `gio::DBusProxy`), the credential-store watch (`gio::FileMonitor`), bus
+  watches of every pipeline. Rust `async` on `glib::MainContext::spawn_local`.
+  This mirrors the Python daemon (one asyncio loop, one GLib loop) with the
+  two merged.
+- Pipeline → main loop only through bus messages and `appsink` callbacks that
+  do non-blocking stores + `glib::idle_add`/`MainContext::invoke`; main loop →
+  pipeline through property sets, `appsrc` pushes, pad links, and sub-bin
+  state changes (`set_state` on a sub-bin is fast; the media pipeline's `Null`
+  on release runs on a `std::thread` with a completion idle). The motor
+  pipeline changes state only at startup and on error.
+- Load is a few clients and small JSON at 50 Hz; CPU work lives on pipeline
+  threads. If the HTTP side ever needs more, `SoupServer` can run on its own
+  `MainContext` thread without changing the design.
+- **Python sidecar** on `127.0.0.1:8001`, spawned by the Rust daemon: the
+  existing FastAPI factory with a `--sidecar` flag (apps, hf_auth OAuth, wifi,
+  update, cache, volume). Rust reverse-proxies those prefixes (plus the one
+  live WS, `/update/ws/logs`) and bridges JSON-RPC `apps.*`/app RPC over a
+  persistent WS to it. Dead prefixes (`/api/kinematics`, `/api/audio/config`,
+  `/apps/ws/apps-manager`) are not proxied. Rust in front because the hot paths
+  (`/ws/sdk`, data channel, IPC socket, signalling, mDNS) must not cross
+  uvicorn, and the relay must own the app lock.
+
+## Dependencies: one family
+
+- **gtk-rs release train, all glib 0.22:** `gstreamer`, `-base`, `-app`,
+  `-video`, `-audio`, `-webrtc`, `-analytics` 0.25, `glib`, `gio`, **`soup3`
+  0.9** (HTTP/WS server and client, SSE, TLS through glib-networking).
+- **Serialization:** `serde`, `serde_json`.
+- **Robot:** `reachy_mini_rust_kinematics`, `reachy-mini-motor-controller`
+  (bring `nalgebra`, `rustypot`, `serialport`), `libc` for the I2C ioctl on
+  `/dev/i2c-4` (transitive already). `reachy_mini_gst` as an rlib
+  (`plugin_register_static`).
+- **Replaced by glib/gio, no crate:** uuid → `glib::uuid_string_random`;
+  chrono → `glib::DateTime`; clap → `glib::OptionContext`; tracing →
+  `gst::DebugCategory` (stderr → journald); mdns-sd → avahi D-Bus; notify →
+  `gio::FileMonitor`; tokio::process → `gio::Subprocess`;
+  arc-swap/thiserror/anyhow → std.
+- **Verified on the robot (2026-10-13):** `libsoup-3.0-0` 3.6.5,
+  `glib-networking` 2.80 with `libgiognutls`, `avahi-daemon` on the system
+  bus, `libnice10`. Docker images need `libsoup-3.0-dev` (native + arm64).
+- **Cost of this choice:** Pierre's tokio/axum code is reference only; the
+  `soup3` bindings are less travelled than axum, so phase 0 starts with a
+  1-day spike (WS server with 50 Hz broadcast to 3 clients, HTTPS SSE client
+  to central) to confirm them before building on them. Fallback: tokio + axum
+  for the HTTP layer only.
+
+## Control core
+
+```
+MOTOR (long-lived)
+  reachyminisrc ─ tee ─┬─ appsink joints        → state + broadcast (joint_positions 50 Hz)
+                       └─ reachyfk ─ tee ─┬─ appsink pose      → state + broadcast (head_pose 50 Hz)
+                                          ├─ reachymix.pose
+                                          └─ appsink pose-bridge → TRACKING (appsrc) while tracking
+  reachymix ─ reachyik ─ reachyminisink sync=false
+     ▲ move pad (static, linked while a move runs):
+       [sub-bin: reachygoto | filesrc ! reachymoveparse ! reachyinterp, then clocksync sync-to-first=true]
+  BMI088 IMU: 20 ms glib timer on /dev/i2c-4, Madgwick, feeds state only (wireless)
+
+TRACKING (set_head_tracking)
+  unixfdsrc (camera IPC socket) ! videorate ! v4l2convert ! onnxinference ! yunettensordec
+    ! reachyfacetrack ! appsink → mix.tracking-aim
+  appsrc ◀── pose-bridge → reachyfacetrack.pose
+```
+
+- **`reachymix`** (new element, `reachyfacetrack`'s clock-tick pattern) is the
+  port of `Backend._update` + `update_target_head_joints_from_ik`
+  (`abstract.py:545-595`). Latest-value inputs are properties: `target` (19
+  doubles, NaN = keep, dropped while a move runs), `pin` (target := measured
+  pose, before torque on), `tracking-aim` + `tracking-weight` (blend with
+  `linear_pose_interpolation`), `speech-offsets` (6, `compose_world_offset`),
+  `rate`. The timed input is one static `move` sink pad (Python runs one move
+  at a time): linked and not EOS = "move running"; on EOS the last move value
+  becomes the held target and a `reachymix-move-ended` element message is
+  posted; the next move relinks it. `pose` sink pad seeds the first target. One
+  19-value target per tick out. Rejected: pipeline per task (loses state
+  publishing between tasks), `input-selector` (switches, doesn't blend),
+  `GstAggregator` (timed queues, wrong model for latest-value sampling),
+  request pads (nothing needs two moves).
+- **Moves** are sub-bins added/removed while PLAYING: goto from the measured
+  pose (state), recorded/uploaded moves via `filesrc` (uploads assembled to a
+  temp file), sequences via `concat` (wake_up = lift+hold, then sound + nod;
+  goto_sleep = quiesce tracking/offsets, init, sound, sleep, torque off).
+  Sidecar sound and `audio_lead` follow `play_move`'s recipe
+  (`abstract.py:874-902`) through the media service's `play_sound`.
+  Serialization keeps Python's observable semantics: targets ignored while a
+  move runs, a second move is a logged no-op with the usual ack.
+- **`reachyminisink`** gains `mode` (enabled/disabled, applied in `render()`
+  so bus IO stays on its thread; enabled = pin + torque on like
+  `enable_motors`), a `set-torque-ids` action signal, non-fatal write errors
+  with a 1 s dead-man, and a `reachyminisink-mode` message; the soft-release
+  ramp and `release-duration` go away (torque-off happens at the sleep pose,
+  as the daemon does). **`reachyminisrc`** gains the 1 s "no response from the
+  motors" error, the hardware-error/voltage register check spread one motor
+  per tick, and a 1 s stats message (`control_loop_stats`). **IMU**: no
+  element; a 20 ms `glib::timeout_add` reads the BMI088 on `/dev/i2c-4` (libc
+  ioctl) and runs Madgwick in `control/imu.rs`; it only feeds JSON.
+  **`reachyfacetrack`**: emit only once it has a target, seed its aim from the
+  measured pose, post a face message for `get_tracked_face`; the commanded-aim
+  fallback goes (the `pose` pad is always fed). Pose constants
+  (`SLEEP_HEAD_POSE`, antennas) move to `pose.rs`, one copy.
+- State: two `appsink`s serialize `joint_positions`/`head_pose` once per tick
+  into a broadcast; one `State` snapshot backs `get_state`, `/api/state/*`,
+  and the 33 ms `PoseFrame` push. Recording is API-layer only.
+
+## Transport
+
+- One `dispatch(cmd, peer, reply_sink)` shared by `/ws/sdk` (replies
+  discarded, as Python) and the data channel (replies chunked, byte-compatible
+  shapes: the TS SDK matches by `command`, `completed`/`error`, `upload_id`).
+  Every data-channel message cancels the idle reset. JSON-RPC frames go to the
+  sidecar bridge.
+- `/ws/sdk`: `SoupServer::add_websocket_handler`; per client a `VecDeque(100)`
+  dropping the oldest, drained by `SoupWebsocketConnection::send_text` from the
+  main loop = Python's `Queue(100)`. Broadcast JSON serialized once per tick.
+  `daemon_status` runs from process start (SDK expects it within 5 s).
+- Middleware ported from `main.py`/`middleware.py` as one request filter on
+  `SoupServer`: CORS regex (localhost, `tauri://`, `capacitor://`),
+  LocalNetworkGuard (Host/Origin), 25 MiB limit on sounds upload. mDNS:
+  `org.freedesktop.Avahi.EntryGroup` over `gio::DBusProxy`, same TXT record.
+- Media: plain graph assembly porting `media_server.py`: `libcamerasrc ! tee` →
+  `unixfdsink` IPC (kept, apps and the tracker use it) + `webrtcsink
+  run-signalling-server=true meta=name=reachymini video-caps=video/x-h264`;
+  `alsasrc` ReSpeaker with Opus FEC via `encoder-setup`; per consumer: TURN
+  URIs, ordered `data` channel (typed `gst_webrtc::WebRTCDataChannel`, no
+  `unsafe`), lazy unordered `pose` channel on first `subscribe_pose` (old
+  clients keep the last channel handed to them), 300 ms incoming-audio playback
+  into `alsasink` + wobbler appsink, 12 s negotiation watchdog; `play_sound` =
+  one `playbin` per sound with the speaker EQ bin; acquire/release rebuild the
+  sender pipeline.
+- Remote: port `central_signaling_relay.py` line by line as one state machine
+  on the main loop (`SoupSession` for SSE and POST, `websocket_connect_async`
+  to `ws://127.0.0.1:8443`); Pierre's `relay.rs` is reference for the
+  session-id mapping only (it also lacks Bearer-only auth, heartbeat
+  negotiation, health poll, backoff, the 401 path, `endSession` reasons).
+  `RobotAppLock` lives in Rust with a loopback `/internal/app-lock/*` for the
+  sidecar's `AppManager`. HF token: read the same credential store Python
+  writes, watch it with `gio::FileMonitor`, refresh through a loopback sidecar
+  route; OAuth stays Python. TURN: `REACHY_TURN_URL` with the fastrtc default
+  (its `turn.fastrtc.org` DNS is dead; the Pollen Space in
+  `spaces/reachy-mini-turn` is the replacement).
+
+## Contract generation: Rust becomes the source of truth
+
+`src/protocol.rs` derives `schemars::JsonSchema` behind a `schema` feature
+(derive macro, build-time only); `cargo run --features schema --bin
+gen-schema` writes one JSON Schema. The SDK repos generate from it with their
+own tools: `json-schema-to-typescript` → `ts/lib/types.ts`,
+`datamodel-code-generator` → `io/protocol.py` (byte-identical JSON, so the
+SDKs stay compatible; done when they next change). The schema also produces
+the protocol fixtures and replaces `test_js_protocol_sync.py`. Not in scope:
+binding the SDK libraries themselves from Rust (pyo3 wheel, wasm): they are
+thin clients over the wire, the Python one is extended by third parties, the
+JS one is browser glue. A shared client core (protocol, chunking, reply
+matching, pose math) is a decision after the daemon.
+
+## Not ported
+
+Audit of 2026-10-13, caller census across every client repo (Python SDK, TS
+SDK, desktop, mobile, conversation app, BLE service, tray, flasher, spaces).
+
+- **Dead wire surface, 37 of 109 routes with zero callers:** `/kinematics/*`
+  (and the 47 MB `descriptions/`), `/media/{status,wobbling/*,tracking/*}`,
+  `/move/{goto,stop,ws/raw/write}`, `/state/present_*`,
+  `/apps/{ws/apps-manager,restart-current-app,install-private-space,*/no-evict}`,
+  `/audio/config/*`, `/camera/specs`,
+  `/daemon/{restart,hardware-id,robot-app-lock-status}`,
+  `/hf-auth/{save-token,oauth/configured}`,
+  `/update/{install-source,validate-ref}`, `/volume/test-sound`,
+  `/wifi/setup_hotspot`, `/health-check`, the HTML pages. Dead commands:
+  `restart_daemon`, `get_motor_mode`, `PlayMoveTaskRequest`. Status fields
+  nobody reads (`simulation_enabled`, `mockup_sim_enabled`,
+  `desktop_app_daemon`, `media_released`, `RobotBackendStatus.*` except
+  `error`, `TaskProgress.timestamp`) stay in the JSON as constants, not as
+  features. 11 commands only reachable from SDK methods no repo calls
+  (`upload_*`, `play_uploaded_*`, `cancel_*`, `stop_move`,
+  `get_tracked_face`, `get_hardware_id`, `get_imu`, `read_audio_parameter`)
+  ship last.
+- **Never runs on Wireless:** MuJoCo/mockup backends and
+  `--sim/--scene/--headless`, Placo (`--check-collision`, gravity
+  compensation, passive joints), NN kinematics, Windows/macOS media and volume
+  branches, old-OS encoder branch, `--desktop-app-daemon`/`--timeout-health-check`.
+- **Replaced by the platform:** boot-time unit self-healing → units shipped in
+  the package; pip self-update → binary swap; python-zeroconf → avahi;
+  `rotation.py` → nalgebra; 7 event loops → one GLib loop; `log-throttling`,
+  `rich`, `questionary` → logger.
+- **Collapsed:** `Publisher` + `AbstractServer/Client` → one broadcast; two
+  upload state machines → one per-peer slot; `bg_job_register` → a task +
+  bounded map; `startup_app_config` → one serde struct; `SLEEP_HEAD_POSE` ×3
+  and `is_at_sleep_pose` ×2 → one constants module.
+- About 7,000 lines, 55 MB of assets and 16 Python deps the port never
+  touches.
+
+## Crate layout
+
+```
+reachy_mini_daemon/            # this repo, one crate
+  src/                         # main (GLib main loop, signals via glib::unix_signal_add), config (Python CLI flag names),
+                               #   protocol (serde port of io/protocol.py + JSON-RPC + chunking, fixtures test),
+                               #   control/ (pipelines + handle, imu timer), dispatch, http/ (SoupServer: ws_sdk, rest, guard),
+                               #   media/, relay, app_lock, sidecar/ (spawn, proxy, rpc bridge), mdns, uploads, logs
+  docker/                      # reachy_mini_gst's images + libsoup-3.0-dev (native and arm64)
+../reachy_mini_gst/            # plugin, path dependency, linked as rlib; gets reachymix + element changes
+```
+
+## Phases
+
+Each phase ends with something runnable on the robot and a compat check.
+Scripts/tests follow the `reachy_mini_gst` pattern: Python reference script
+per element, `gst_check::Harness` tests, pty mock bus for integration.
+
+### Phase 0: the Python SDK drives the robot over `/ws/sdk`
+0. Spike (1 day): `soup3` WS server broadcasting 50 Hz JSON to 3 clients + an
+   HTTPS SSE client against central, in the native Docker image. Go/no-go for
+   the single-loop design.
+1. `reachy_mini_gst`: `reachymix` (target/pin/pose/tick, `move` pad unlinked)
+   with `tests/mix.rs` + `scripts/mix_ref.py` (a minimal `Backend` subclass
+   prints `_last_target_head_pose`); `compose_world_offset` + pose constants
+   in `pose.rs`; `reachyminisink` `mode`/`set-torque-ids`/non-fatal writes,
+   release ramp removed; `reachyminisrc` dead-man + stats message; drop
+   `robot/look_once.*`, `play.sh` and the `face.sh` knobs (superseded by the
+   example + `face_perf.sh`). Extend `tests/motorbus.rs` with a Dynamixel 2.0
+   responder on the pty master (ping/read/write/sync_read/sync_write, CRC16,
+   position echoes goal, injectable error/silence): this doubles as the
+   no-hardware "mockup sim".
+2. `src/protocol.rs`: port `io/protocol.py` minus the dead commands; extend
+   Pierre's `generate_fixtures.py` to the 53 live commands, `task`, the 9
+   server messages, `PoseFrame`, `StateSnapshot`; round-trip test.
+3. `daemon`: GLib main loop + motor pipeline builder + control handle;
+   `SoupServer` with `/ws/sdk` and broadcasts; `dispatch` for set_*target,
+   get_state, motor modes, speech offsets, recording,
+   version/hardware-id/robot-name; `/api/daemon/status`, `/api/state/*`,
+   `/api/motors/*`; guard + CORS filter; avahi mDNS; `--mock-bus <pty>` flag.
+4. Compat: `tests/compat/` pytest using the shipped SDK against the mock-bus
+   daemon (connect, status within 5 s, `set_target`, recording, status schema,
+   guard matrix). On robot: 100 Hz `set_target` from a laptop, tracers show
+   tick lateness p99 < 2 ms.
+
+### Phase 1: moves
+`move` pad link/unlink + ended message; sub-bins with `clocksync
+sync-to-first=true` (fallback `identity sync=true` + pad offset);
+goto/task/wake_up/goto_sleep/recorded (HF cache)/uploaded/stop/cancel;
+`playbin` stopgap for sounds; `/api/move/*` incl. `ws/updates` and
+`ws/set_target`. Compat: SDK `goto_target` task round-trip, emotions with
+sound, wake_up/goto_sleep by eye.
+
+### Phase 2: media + local WebRTC
+Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,
+TURN, watchdog, incoming audio, play_sound/stop/clear, acquire/release, the
+live `/api/media/*` routes (acquire, release, play_sound, stop_sound,
+clear_incoming_audio, sounds). Compat: `test_webrtc_loopback.py` pointed at
+:8443; Python SDK WebRTC backend from a laptop; on-robot app over IPC.
+
+### Phase 3: state extras + tracking
+IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
+`PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
+bridge + `tracking-aim/weight`, `set_head_tracking`/`get_tracked_face`;
+`automatic-body-yaw` on `reachyik`.
+
+### Phase 4: remote + sidecar + systemd swap
+Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
+`RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
+RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback
+(`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).
+Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,
+`rpcCall('apps.status')`, `robot_busy`), conversation app end to end, desktop
+app tour over the Firefox harness, A/B checklist vs the Python daemon.
+
+### Phase 5: strangle the sidecar
+Volume (amixer), DoA + audio config (`rusb`), dataset download, startup-app
+antenna watcher, `reachywobble` audio element (port `SwayRollRT`,
+`scripts/wobble_ref.py`), Rust binary update channel, then apps/HF OAuth last.
+Lite and desktop OS after that.
+
+## Verification
+
+- Harness tests with Python refs for every new/changed element; pty mock-bus
+  integration test running the full motor pipeline (goals == IK(mix output),
+  mode toggles register 64, warning on reg-70 error, error after 1 s silence).
+- Protocol fixtures round-trip; a Rust test that every `_sendCommand({type})`
+  in `ts/lib/reachy-mini.ts` has a variant.
+- `tests/compat/` pytest with the shipped Python SDK against `--mock-bus`;
+  hardware suite in `tests/hardware/compat/` (reachy_mini #1393 layout, enable
+  motors first, assert motion actually happened).
+- On robot: tracer workflow (`buffer-lateness`, `pad-push-timings`,
+  `scripts/trace_summary.py`), then SDK examples, TS harness, apps,
+  `systemctl stop` lowers the head gently.
+
+## Open risks
+
+- `clocksync sync-to-first` on 1.26; `unixfdsrc` running-time alignment with
+  the shared base time (else bridge video via appsink/appsrc).
+- `webrtcsink` rebuild on `acquire`: :8443 reuse after Null.
+- Read/write bus phase at the same 20 ms tick (measure; add a `phase` knob
+  only if lateness shows it).
+- Update flow: the Python package's `install_service.sh` rewrites the unit;
+  patch it to detect the Rust unit.
+- Madgwick numerics vs `ahrs`; Placo-only features stay unavailable.

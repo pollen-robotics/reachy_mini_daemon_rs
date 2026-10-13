@@ -1,0 +1,35 @@
+# reachy_mini_daemon
+
+The Reachy Mini daemon in Rust, with GStreamer pipelines as the orchestrator:
+motors, kinematics, moves, face tracking and media are GStreamer elements
+(`../reachy_mini_gst`), the control loop is a pipeline, and one GLib main loop
+runs the HTTP/WebSocket API, the WebRTC relay and the rest.
+
+Drop-in replacement for the Python daemon: same ports, routes and messages,
+so the Python and JS SDKs and the apps work unchanged.
+
+Status: design done, phase 0 in progress. `ARCHITECTURE.md` is the design doc
+and the roadmap.
+
+## Build
+
+Dependencies come from Docker, nothing is installed on the host. Both images
+are Debian trixie, like ReachyMiniOS.
+
+```sh
+docker build --target native -t reachy-mini-daemon:native docker/
+docker build --target cross -t reachy-mini-daemon:cross docker/
+
+run() {  # run <image> <target-subdir> <cmd...>
+  docker run --rm --user "$(id -u):$(id -g)" \
+    -v "$(realpath ../..):$(realpath ../..):ro" -v "$PWD/target-docker:/build" \
+    -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR="/build/$2" -w "$PWD" "$1" "${@:3}"
+}
+mkdir -p target-docker
+run reachy-mini-daemon:native native cargo test
+run reachy-mini-daemon:cross cross cargo build --release --target aarch64-unknown-linux-gnu
+```
+
+The workspace root is mounted read-only because the crate path-depends on
+`../reachy_mini_gst` and, through it, on the `optional-python` worktrees of
+`reachy_mini_rust_kinematics` and `reachy_mini_motor_controller`.
