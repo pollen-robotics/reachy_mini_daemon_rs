@@ -280,6 +280,16 @@ Scripts/tests follow the `reachy_mini_gst` pattern: Python reference script
 per element, `gst_check::Harness` tests, pty mock bus for integration.
 
 ### Phase 0: the Python SDK drives the robot over `/ws/sdk`
+Status 2026-10-14: a thin slice runs end to end. `tests/compat/slice.py`, the
+shipped SDK unmodified, connects, enables the motors, glides the head with a
+50 Hz `set_target` stream, reads the measured pose back and releases, against
+`--mock-bus` on the laptop. Slice = motor pipeline + `/ws/sdk` with
+`set_target`, `set_full_target`, `set_body_yaw`, `set_antennas`,
+`set_torque`, and `joint_positions`/`head_pose`/`daemon_status` out
+(`no_media: true`). Rule learned: every sink on a live pipeline is
+`async=false`, appsink taps included, or a tee feeding two of them from one
+thread deadlocks on the first preroll.
+
 0. Spike (1 day): `soup3` WS server broadcasting 50 Hz JSON to 3 clients + an
    HTTPS SSE client against central, in the native Docker image. Go/no-go for
    the single-loop design.
