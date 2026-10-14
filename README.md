@@ -21,8 +21,8 @@ docker build --target native -t reachy-mini-daemon:native docker/
 docker build --target cross -t reachy-mini-daemon:cross docker/
 
 run() {  # run <image> <target-subdir> <cmd...>
-  docker run --rm --user "$(id -u):$(id -g)" \
-    -v "$(realpath ../..):$(realpath ../..):ro" -v "$PWD/target-docker:/build" \
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+    -v "$(realpath ../..):$(realpath ../..):ro" -v "$PWD:$PWD" -v "$PWD/target-docker:/build" \
     -e CARGO_HOME=/build/cargo -e CARGO_TARGET_DIR="/build/$2" -w "$PWD" "$1" "${@:3}"
 }
 mkdir -p target-docker
@@ -32,4 +32,6 @@ run reachy-mini-daemon:cross cross cargo build --release --target aarch64-unknow
 
 The workspace root is mounted read-only because the crate path-depends on
 `../reachy_mini_gst` and, through it, on the `optional-python` worktrees of
-`reachy_mini_rust_kinematics` and `reachy_mini_motor_controller`.
+`reachy_mini_rust_kinematics` and `reachy_mini_motor_controller`; this
+checkout is mounted writable on top for `Cargo.lock`. `HOME` is set because
+the gio GNOME proxy module complains loudly without one.

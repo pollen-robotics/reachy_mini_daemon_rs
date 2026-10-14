@@ -88,10 +88,18 @@ axum.
   `glib-networking` 2.80 with `libgiognutls`, `avahi-daemon` on the system
   bus, `libnice10`. Docker images need `libsoup-3.0-dev` (native + arm64).
 - **Cost of this choice:** Pierre's tokio/axum code is reference only; the
-  `soup3` bindings are less travelled than axum, so phase 0 starts with a
-  1-day spike (WS server with 50 Hz broadcast to 3 clients, HTTPS SSE client
-  to central) to confirm them before building on them. Fallback: tokio + axum
-  for the HTTP layer only.
+  `soup3` bindings are less travelled than axum.
+- **Spike result (2026-10-13, `src/main.rs` at commit "soup3 spike"):** a
+  `SoupServer` with `/ws/sdk` broadcasting JSON every 20 ms to three
+  WebSocket clients, plus an HTTPS streaming GET to the HF central (TLS via
+  glib-networking, 401 without a token), all on one main loop in the native
+  image. Clients received 97 to 99 of 100 messages in 2 s (the rest is connect
+  time). Worst tick gap 25.6 ms without the HTTPS request; one 56 to 61 ms
+  hitch at t≈0.1 s with it, the first TLS/proxy-resolver setup. Go. Two
+  findings: glib 0.22 ships no unix signal or fd source (signals go through a
+  libc handler and an atomic polled by a timer); the gio GNOME proxy module
+  spams `dconf-CRITICAL` when `HOME` is unset (containers), harmless on the
+  robot.
 
 ## Control core
 
@@ -244,7 +252,8 @@ SDK, desktop, mobile, conversation app, BLE service, tray, flasher, spaces).
 
 ```
 reachy_mini_daemon/            # this repo, one crate
-  src/                         # main (GLib main loop, signals via glib::unix_signal_add), config (Python CLI flag names),
+  src/                         # main (GLib main loop; SIGINT/SIGTERM via a libc handler setting an atomic that a
+                               #   glib timer polls: glib 0.22 ships no unix signal or fd source), config (Python CLI flag names),
                                #   protocol (serde port of io/protocol.py + JSON-RPC + chunking, fixtures test),
                                #   control/ (pipelines + handle, imu timer), dispatch, http/ (SoupServer: ws_sdk, rest, guard),
                                #   media/, relay, app_lock, sidecar/ (spawn, proxy, rpc bridge), mdns, uploads, logs
