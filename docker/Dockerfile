@@ -16,9 +16,11 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 FROM base AS cross
+# libpsl-dev:arm64 (pulled by libsoup) ships a man page differing from the
+# amd64 one already installed; it's documentation, let dpkg overwrite it.
 RUN dpkg --add-architecture arm64 \
  && apt-get update \
- && apt-get install -y --no-install-recommends \
+ && apt-get install -y --no-install-recommends -o Dpkg::Options::=--force-overwrite \
       gcc-aarch64-linux-gnu libc6-dev-arm64-cross \
       libgstreamer1.0-dev:arm64 libgstreamer-plugins-base1.0-dev:arm64 libgstreamer-plugins-bad1.0-dev:arm64 \
       libsoup-3.0-dev:arm64 \
