@@ -122,20 +122,22 @@ TRACKING (set_head_tracking)
 
 - **`reachymix`** (new element, `reachyfacetrack`'s clock-tick pattern) is the
   port of `Backend._update` + `update_target_head_joints_from_ik`
-  (`abstract.py:545-595`). Latest-value inputs are properties: `target` (19
-  doubles, NaN = keep, dropped while a move runs), `pin` (target := measured
-  pose, before torque on), `tracking-aim` + `tracking-weight` (blend with
-  `linear_pose_interpolation`), `speech-offsets` (6, `compose_world_offset`),
-  `rate`. The SDK target is three properties, `head`, `body-yaw`, `antennas`,
-  like `set_target`'s arguments (a NaN "keep" sentinel can't pass `GstArray`
-  validation). The timed input is one static `move` sink pad (Python runs one
-  move at a time): linked and not EOS = "move running"; on EOS the last move
-  value becomes the held target and a `reachymix-move-ended` element message
-  is posted; the next move relinks it. The `pose` sink pad is what a partial
-  first target merges into and what `pin` sets the target to. Nothing is
-  emitted until a target was set: IK(FK(present)) is not the present joints,
-  so re-emitting the seed would move the head on torque-on, where Python keeps
-  the pinned joints. One 19-value target per tick out. Rejected: pipeline per task (loses state
+  (`abstract.py:545-595`). Latest-value inputs are properties: the SDK
+  target as `head`, `body-yaw`, `antennas` (like `set_target`'s arguments;
+  dropped while a move runs), `pin`, `tracking-aim` + `tracking-weight`
+  (blend with `linear_pose_interpolation`), `speech-offsets` (6,
+  `compose_world_offset`). The timed input is one static `move` sink pad
+  (Python runs one move at a time): linked and not EOS = "move running"; on
+  EOS the last move value becomes the held target and a
+  `reachymix-move-ended` element message is posted; the next move relinks
+  it. The `pose` sink pad is what a partial first target merges into.
+  Nothing is emitted while there is no target: IK(FK(present)) is not the
+  present joints, so sending the measured pose would move the head on
+  torque-on, where Python keeps the joint-space pin. For the same reason
+  `pin`, set when torque comes back on, *forgets* the target: the mixer goes
+  silent and the sink's freshly pinned goals hold. The tick itself
+  (`src/ticker.rs`) is shared with `reachyfacetrack`. One 19-value target
+  per tick out. Rejected: pipeline per task (loses state
   publishing between tasks), `input-selector` (switches, doesn't blend),
   `GstAggregator` (timed queues, wrong model for latest-value sampling),
   request pads (nothing needs two moves).
@@ -149,7 +151,8 @@ TRACKING (set_head_tracking)
   move runs, a second move is a logged no-op with the usual ack.
 - **`reachyminisink`** gains `mode` (enabled/disabled; enabled = pin + torque
   on like `enable_motors`), a `set-torque-ids` action signal, non-fatal write
-  errors with a 1 s dead-man, and a `reachyminisink-mode` message; the
+  errors with a 1 s dead-man, and `reachyminisink-mode`/`-torque` answer
+  messages; the
   soft-release ramp and `release-duration` go away (torque-off happens at the
   sleep pose, as the daemon does). Mode and torque ops run on the bus from the
   caller's thread, serialized by the bus mutex (about 2 ms): queuing them for
@@ -162,9 +165,9 @@ TRACKING (set_head_tracking)
   element; a 20 ms `glib::timeout_add` reads the BMI088 on `/dev/i2c-4` (libc
   ioctl) and runs Madgwick in `control/imu.rs`; it only feeds JSON.
   **`reachyfacetrack`**: emit only once it has a target, seed its aim from the
-  measured pose, post a face message for `get_tracked_face`; the commanded-aim
-  fallback goes (the `pose` pad is always fed). Pose constants
-  (`SLEEP_HEAD_POSE`, antennas) move to `pose.rs`, one copy.
+  measured pose, post a face message for `get_tracked_face` (the
+  commanded-aim fallback is gone: the `pose` pad is always fed). Pose
+  constants (`SLEEP_HEAD_POSE`, antennas) live in `pose.rs`, one copy.
 - State: two `appsink`s serialize `joint_positions`/`head_pose` once per tick
   into a broadcast; one `State` snapshot backs `get_state`, `/api/state/*`,
   and the 33 ms `PoseFrame` push. Recording is API-layer only.
