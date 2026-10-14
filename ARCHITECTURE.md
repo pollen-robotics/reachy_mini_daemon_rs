@@ -126,11 +126,16 @@ TRACKING (set_head_tracking)
   doubles, NaN = keep, dropped while a move runs), `pin` (target := measured
   pose, before torque on), `tracking-aim` + `tracking-weight` (blend with
   `linear_pose_interpolation`), `speech-offsets` (6, `compose_world_offset`),
-  `rate`. The timed input is one static `move` sink pad (Python runs one move
-  at a time): linked and not EOS = "move running"; on EOS the last move value
-  becomes the held target and a `reachymix-move-ended` element message is
-  posted; the next move relinks it. `pose` sink pad seeds the first target. One
-  19-value target per tick out. Rejected: pipeline per task (loses state
+  `rate`. The SDK target is three properties, `head`, `body-yaw`, `antennas`,
+  like `set_target`'s arguments (a NaN "keep" sentinel can't pass `GstArray`
+  validation). The timed input is one static `move` sink pad (Python runs one
+  move at a time): linked and not EOS = "move running"; on EOS the last move
+  value becomes the held target and a `reachymix-move-ended` element message
+  is posted; the next move relinks it. The `pose` sink pad is what a partial
+  first target merges into and what `pin` sets the target to. Nothing is
+  emitted until a target was set: IK(FK(present)) is not the present joints,
+  so re-emitting the seed would move the head on torque-on, where Python keeps
+  the pinned joints. One 19-value target per tick out. Rejected: pipeline per task (loses state
   publishing between tasks), `input-selector` (switches, doesn't blend),
   `GstAggregator` (timed queues, wrong model for latest-value sampling),
   request pads (nothing needs two moves).
@@ -142,12 +147,16 @@ TRACKING (set_head_tracking)
   (`abstract.py:874-902`) through the media service's `play_sound`.
   Serialization keeps Python's observable semantics: targets ignored while a
   move runs, a second move is a logged no-op with the usual ack.
-- **`reachyminisink`** gains `mode` (enabled/disabled, applied in `render()`
-  so bus IO stays on its thread; enabled = pin + torque on like
-  `enable_motors`), a `set-torque-ids` action signal, non-fatal write errors
-  with a 1 s dead-man, and a `reachyminisink-mode` message; the soft-release
-  ramp and `release-duration` go away (torque-off happens at the sleep pose,
-  as the daemon does). **`reachyminisrc`** gains the 1 s "no response from the
+- **`reachyminisink`** gains `mode` (enabled/disabled; enabled = pin + torque
+  on like `enable_motors`), a `set-torque-ids` action signal, non-fatal write
+  errors with a 1 s dead-man, and a `reachyminisink-mode` message; the
+  soft-release ramp and `release-duration` go away (torque-off happens at the
+  sleep pose, as the daemon does). Mode and torque ops run on the bus from the
+  caller's thread, serialized by the bus mutex (about 2 ms): queuing them for
+  `render()` would leave a mode set before the first target unapplied, since
+  the mixer is silent until then. For the same reason the sink is
+  `async=false`: it must not wait for a preroll buffer, or the pipeline never
+  reaches PLAYING and the live source never reads. **`reachyminisrc`** gains the 1 s "no response from the
   motors" error, the hardware-error/voltage register check spread one motor
   per tick, and a 1 s stats message (`control_loop_stats`). **IMU**: no
   element; a 20 ms `glib::timeout_add` reads the BMI088 on `/dev/i2c-4` (libc
