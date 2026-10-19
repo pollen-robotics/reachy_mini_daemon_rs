@@ -290,6 +290,13 @@ shipped SDK unmodified, connects, enables the motors, glides the head with a
 `async=false`, appsink taps included, or a tee feeding two of them from one
 thread deadlocks on the first preroll.
 
+Robot run 2026-10-19 (Wireless, CM4): the same script moves the real head
+through the Rust daemon. A/B against the Python daemon on the same robot,
+same script: yaw 25.2 / 6.8 deg (Rust) vs 24.9 / 7.0 deg (Python), body
+joint -0.133 vs -0.135 rad. The few degrees off absolute are the robot (rest
+body yaw kept by set_target, calibration residual), so the check is the
+commanded 20 deg swing.
+
 0. Spike (1 day): `soup3` WS server broadcasting 50 Hz JSON to 3 clients + an
    HTTPS SSE client against central, in the native Docker image. Go/no-go for
    the single-loop design.

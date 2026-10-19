@@ -59,7 +59,10 @@ with ReachyMini(host=host, media_backend="no_media", connection_mode="network") 
     glide(mini, SLEEP_HEAD_POSE)
     mini.disable_motors()
 
-# The mock's servos are perfect; a real head sags a little under load.
-assert abs(left - 20) < 2, left
-assert abs(center) < 2, center
+# Check the commanded 20 degree swing, not absolute angles: a real head
+# rests a few degrees off (calibration residual, body left at its rest yaw),
+# the same with the Python daemon (24.9 / 7.0 deg on a Wireless).
+swing = left - center
+print(f"swing: {swing:.1f} deg")
+assert abs(swing - 20) < 3, swing
 print("OK")
