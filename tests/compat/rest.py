@@ -6,6 +6,7 @@ Run with reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 """
 
 import json
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -20,13 +21,21 @@ host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
 base = f"http://{host}:8000"
 
 
-def call(path: str, method: str = "GET") -> tuple[int, object]:
-    req = urllib.request.Request(base + path, method=method)
+def call(path: str, method: str = "GET", headers: dict | None = None) -> tuple[int, object]:
+    req = urllib.request.Request(base + path, method=method, headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status, json.loads(r.read())
+            body = r.read()
+            return r.status, json.loads(body) if body else None
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read())
+
+
+def raw_status(request: str) -> int:
+    """Status code of a hand-written request (for duplicate headers)."""
+    with socket.create_connection((host, 8000), timeout=5) as s:
+        s.sendall(request.encode())
+        return int(s.recv(4096).split(b" ")[1])
 
 
 status = DaemonStatus.model_validate(call("/api/daemon/status")[1])
@@ -52,4 +61,26 @@ with connect(f"ws://{host}:8000/api/state/ws/full?frequency=20&with_head_joints=
     frames = [FullState.model_validate_json(ws.recv(timeout=2)) for _ in range(10)]
 assert all(f.head_joints for f in frames)
 print(f"/api/state/ws/full: {len(frames)} valid frames")
+
+# The guard, cases from reachy_mini's tests/unit_tests/test_request_guard.py.
+assert call("/api/daemon/status", headers={"Host": "rebind.evil.example.com:8000"}) == (400, {"detail": "Untrusted Host header"})
+assert call("/api/motors/set_mode/disabled", "POST", {"Origin": "https://evil.example.com"}) == (403, {"detail": "Cross-origin request rejected"})
+assert call("/api/motors/set_mode/disabled", "POST", {"Origin": "tauri://localhost"})[0] == 200
+assert call("/api/daemon/status", headers={"Origin": "https://evil.example.com"})[0] == 200  # reads pass
+assert raw_status(f"GET /api/daemon/status HTTP/1.1\r\nHost: {host}:8000\r\nHost: evil.example.com\r\n\r\n") == 400
+assert raw_status(f"POST /api/motors/set_mode/disabled HTTP/1.1\r\nHost: {host}:8000\r\nOrigin: http://localhost\r\nOrigin: https://evil.example.com\r\nContent-Length: 0\r\n\r\n") == 400
+try:
+    with connect(f"ws://{host}:8000/ws/sdk", origin="https://evil.example.com"):
+        raise AssertionError("cross-site WebSocket accepted")
+except Exception as e:  # handshake refused
+    assert "cross-site" not in str(e), e
+with connect(f"ws://{host}:8000/ws/sdk", origin="http://localhost:3000") as ws:
+    ws.recv(timeout=2)
+req = urllib.request.Request(base + "/api/daemon/status", headers={"Origin": "http://localhost:5173"})
+with urllib.request.urlopen(req, timeout=5) as r:
+    assert r.headers["Access-Control-Allow-Origin"] == "http://localhost:5173", dict(r.headers)
+pre = urllib.request.Request(base + "/api/motors/set_mode/enabled", method="OPTIONS", headers={"Origin": "tauri://localhost", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
+with urllib.request.urlopen(pre, timeout=5) as r:
+    assert r.status == 200 and r.headers["Access-Control-Allow-Origin"] == "tauri://localhost", dict(r.headers)
+print("guard: rebinding, cross-site POST and WebSocket, duplicate headers, CORS")
 print("OK")

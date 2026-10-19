@@ -8,6 +8,7 @@
 //! `--mock-bus` runs the motor pipeline on a simulated bus (gstreachymini's
 //! mockbus), for clients without a robot.
 
+mod guard;
 mod motors;
 mod protocol;
 mod rest;
@@ -114,6 +115,7 @@ fn main() {
 
     let wireless = !a.mock_bus;
     let server = soup::Server::builder().build();
+    guard::install(&server);
     sdk::register(&server, motors.clone(), wireless);
     rest::register(&server, motors.clone(), wireless);
     server
