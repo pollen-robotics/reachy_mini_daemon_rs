@@ -185,8 +185,13 @@ TRACKING (set_head_tracking)
   `daemon_status` runs from process start (SDK expects it within 5 s).
 - Middleware ported from `main.py`/`middleware.py` as one request filter on
   `SoupServer`: CORS regex (localhost, `tauri://`, `capacitor://`),
-  LocalNetworkGuard (Host/Origin), 25 MiB limit on sounds upload. mDNS:
-  `org.freedesktop.Avahi.EntryGroup` over `gio::DBusProxy`, same TXT record.
+  LocalNetworkGuard (Host/Origin), 25 MiB limit on sounds upload. The filter
+  is the `request-read` signal (`src/guard.rs`): an early handler on "/" never
+  fires, since early and normal handlers share one path map and each route's
+  own entry shadows it. mDNS: `org.freedesktop.Avahi.EntryGroup` over the
+  system bus (`src/mdns.rs`), same TXT record; a name collision, local or
+  probed on the network, takes avahi's alternative (`reachy_mini #2`), as
+  python-zeroconf's `allow_name_change` did.
 - Media: plain graph assembly porting `media_server.py`: `libcamerasrc ! tee` →
   `unixfdsink` IPC (kept, apps and the tracker use it) + `webrtcsink
   run-signalling-server=true meta=name=reachymini video-caps=video/x-h264`;
@@ -331,6 +336,10 @@ and sink costs nothing visible.
    get_state, motor modes, speech offsets, recording,
    version/hardware-id/robot-name; `/api/daemon/status`, `/api/state/*`,
    `/api/motors/*`; guard + CORS filter; avahi mDNS; `--mock-bus <pty>` flag.
+   Done 2026-10-19 except get_state and version/hardware-id (JS SDK
+   data-channel commands, phase 2) and live renames (the sidecar's route,
+   phase 4). `tests/compat/rest.py` validates the routes against the Python
+   models and runs the guard matrix; the SDK's `find_robots` sees the record.
 4. Compat: `tests/compat/` pytest using the shipped SDK against the mock-bus
    daemon (connect, status within 5 s, `set_target`, recording, status schema,
    guard matrix). On robot: 100 Hz `set_target` from a laptop, tracers show
