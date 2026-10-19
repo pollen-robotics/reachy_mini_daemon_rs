@@ -10,8 +10,11 @@ import socket
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from websockets.sync.client import connect
+
+import reachy_mini
 
 from reachy_mini.daemon.app.models import FullState
 from reachy_mini.daemon.app.routers.motors import MotorStatus
@@ -83,4 +86,17 @@ pre = urllib.request.Request(base + "/api/motors/set_mode/enabled", method="OPTI
 with urllib.request.urlopen(pre, timeout=5) as r:
     assert r.status == 200 and r.headers["Access-Control-Allow-Origin"] == "tauri://localhost", dict(r.headers)
 print("guard: rebinding, cross-site POST and WebSocket, duplicate headers, CORS")
+
+# The spec, generated from the Rust types: each route must be one Python
+# serves, with the same method; the rest of Python's spec is still to port.
+spec = call("/openapi.json")[1]
+ours = {(p, m) for p, ops in spec["paths"].items() for m in ops}
+assert len(ours) >= 6 and "DaemonStatus" in spec["components"]["schemas"], spec
+python_spec = Path(reachy_mini.__file__).parents[2] / "docs/source/API/openapi.json"
+if python_spec.exists():
+    theirs = {(p, m) for p, ops in json.loads(python_spec.read_text())["paths"].items() for m in ops}
+    assert ours <= theirs, ours - theirs
+    print(f"/openapi.json: {len(ours)} of Python's {len(theirs)} operations")
+with urllib.request.urlopen(base + "/docs", timeout=5) as r:
+    assert b"swagger-ui" in r.read()
 print("OK")

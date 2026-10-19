@@ -129,7 +129,7 @@ fn main() {
     {
         let motors = motors.clone();
         glib::timeout_add_local(Duration::from_secs(1), move || {
-            sdk::broadcast(&sdk::daemon_status(&motors, wireless));
+            sdk::broadcast(&sdk::daemon_status_json(&motors, wireless));
             glib::ControlFlow::Continue
         });
     }

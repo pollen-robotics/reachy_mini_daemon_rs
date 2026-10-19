@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 
+use crate::protocol::MotorControlMode;
+
 /// Called from the source's streaming thread with each sample's values.
 type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
 
@@ -165,7 +167,7 @@ impl Motors {
         }
         let mode = if on { "enabled" } else { "disabled" };
         // set_motor_control_mode does nothing when the mode doesn't change.
-        if self.mode() == mode {
+        if (self.mode() == MotorControlMode::Enabled) == on {
             return;
         }
         if on {
@@ -176,11 +178,10 @@ impl Motors {
     }
 
     /// The motor control mode in effect, as io.protocol.MotorControlMode.
-    pub fn mode(&self) -> String {
-        self.sink
-            .property_value("mode")
-            .serialize()
-            .map(|s| s.to_string())
-            .unwrap_or_default()
+    pub fn mode(&self) -> MotorControlMode {
+        match self.sink.property_value("mode").serialize().as_deref() {
+            Ok("enabled") => MotorControlMode::Enabled,
+            _ => MotorControlMode::Disabled,
+        }
     }
 }

@@ -74,7 +74,8 @@ axum.
 - **gtk-rs release train, all glib 0.22:** `gstreamer`, `-base`, `-app`,
   `-video`, `-audio`, `-webrtc`, `-analytics` 0.25, `glib`, `gio`, **`soup3`
   0.9** (HTTP/WS server and client, SSE, TLS through glib-networking).
-- **Serialization:** `serde`, `serde_json`.
+- **Serialization:** `serde`, `serde_json`; `utoipa` 5 (core only, no web
+  framework: derives the OpenAPI spec from the same types).
 - **Robot:** `reachy_mini_rust_kinematics`, `reachy-mini-motor-controller`
   (bring `nalgebra`, `rustypot`, `serialport`), `libc` for the I2C ioctl on
   `/dev/i2c-4` (transitive already). `reachy_mini_gst` as an rlib
@@ -216,10 +217,15 @@ TRACKING (set_head_tracking)
 
 ## Contract generation: Rust becomes the source of truth
 
-`src/protocol.rs` derives `schemars::JsonSchema` behind a `schema` feature
-(derive macro, build-time only); `cargo run --features schema --bin
-gen-schema` writes one JSON Schema. The SDK repos generate from it with their
-own tools: `json-schema-to-typescript` → `ts/lib/types.ts`,
+The daemon is standalone: once the Python daemon is gone, nothing else
+describes the API, so the spec comes from the Rust types. `utoipa` derives
+`ToSchema` on the wire types and `#[utoipa::path]` documents each REST
+handler; the daemon serves the OpenAPI 3.1 spec at `/openapi.json` and
+FastAPI's Swagger UI page at `/docs` (`src/rest.rs`). `tests/compat/rest.py`
+checks every Rust operation is one Python's spec has, the port's progress
+meter while both exist. The `/ws/sdk` messages in `src/protocol.rs` get the
+same derive, and their schemas go out as OpenAPI components (JSON Schema
+2020-12 in 3.1). The SDK repos generate from it with their own tools: `json-schema-to-typescript` → `ts/lib/types.ts`,
 `datamodel-code-generator` → `io/protocol.py` (byte-identical JSON, so the
 SDKs stay compatible; done when they next change). The schema also produces
 the protocol fixtures and replaces `test_js_protocol_sync.py`. Not in scope:

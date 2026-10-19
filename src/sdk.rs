@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use soup::prelude::*;
 
 use crate::motors::Motors;
-use crate::protocol::{Message, ServerMsg};
+use crate::protocol::{DaemonStatus, Message, RobotBackendStatus, ServerMsg};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -59,31 +59,34 @@ pub fn now_iso() -> String {
         .unwrap_or_default()
 }
 
-/// io.protocol.DaemonStatus; fields no client reads are constants.
-pub fn daemon_status(motors: &Motors, wireless: bool) -> String {
-    json!({
-        "type": "daemon_status",
-        "robot_name": crate::mdns::robot_name(),
-        "state": "running",
-        "wireless_version": wireless,
-        "desktop_app_daemon": false,
-        "simulation_enabled": false,
-        "mockup_sim_enabled": false,
+/// Fields no client reads are constants.
+pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
+    DaemonStatus {
+        kind: "daemon_status".into(),
+        robot_name: crate::mdns::robot_name(),
+        state: "running".into(),
+        wireless_version: wireless,
+        desktop_app_daemon: false,
+        simulation_enabled: false,
+        mockup_sim_enabled: false,
         // No media pipeline yet: the SDK then skips media entirely.
-        "no_media": true,
-        "media_released": false,
-        "camera_specs_name": "",
-        "backend_status": {
-            "ready": true,
-            "motor_control_mode": motors.mode(),
-            "last_alive": null,
-            "control_loop_stats": {},
-            "error": null,
+        no_media: true,
+        media_released: false,
+        camera_specs_name: String::new(),
+        backend_status: RobotBackendStatus {
+            ready: true,
+            motor_control_mode: motors.mode(),
+            last_alive: None,
+            control_loop_stats: json!({}),
+            error: None,
         },
-        "error": null,
-        "version": env!("CARGO_PKG_VERSION"),
-    })
-    .to_string()
+        error: None,
+        version: env!("CARGO_PKG_VERSION").into(),
+    }
+}
+
+pub fn daemon_status_json(motors: &Motors, wireless: bool) -> String {
+    serde_json::to_string(&daemon_status(motors, wireless)).expect("plain data")
 }
 
 /// Backend.process_command for /ws/sdk: replies are discarded there, so
@@ -131,7 +134,7 @@ fn dispatch(motors: &Motors, msg: Message) {
 pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
     server.add_websocket_handler(Some("/ws/sdk"), None, &[], move |_, _, _, conn| {
         // The SDK waits for a status after connecting: don't make it wait a second.
-        conn.send_text(&daemon_status(&motors, wireless));
+        conn.send_text(&daemon_status_json(&motors, wireless));
         CLIENTS.with_borrow_mut(|clients| clients.push(conn.clone()));
         let motors = motors.clone();
         conn.connect_message(move |_, kind, bytes| {

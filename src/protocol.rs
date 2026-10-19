@@ -8,6 +8,49 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use utoipa::ToSchema;
+
+/// io.protocol.MotorControlMode.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MotorControlMode {
+    Enabled,
+    Disabled,
+    /// Placo only: refused by this daemon.
+    GravityCompensation,
+}
+
+/// io.protocol.RobotBackendStatus.
+#[derive(Serialize, ToSchema)]
+pub struct RobotBackendStatus {
+    pub ready: bool,
+    pub motor_control_mode: MotorControlMode,
+    pub last_alive: Option<f64>,
+    #[schema(value_type = Object)]
+    pub control_loop_stats: Value,
+    pub error: Option<String>,
+}
+
+/// io.protocol.DaemonStatus, also sent on /ws/sdk at 1 Hz.
+#[derive(Serialize, ToSchema)]
+pub struct DaemonStatus {
+    /// Always `daemon_status`.
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub robot_name: String,
+    /// Always `running` here: the API comes up with the motor pipeline.
+    pub state: String,
+    pub wireless_version: bool,
+    pub desktop_app_daemon: bool,
+    pub simulation_enabled: bool,
+    pub mockup_sim_enabled: bool,
+    pub no_media: bool,
+    pub media_released: bool,
+    pub camera_specs_name: String,
+    pub backend_status: RobotBackendStatus,
+    pub error: Option<String>,
+    pub version: String,
+}
 
 /// io.protocol.AnyMessage, as the Python SDK uses it.
 #[derive(Debug, Deserialize)]
