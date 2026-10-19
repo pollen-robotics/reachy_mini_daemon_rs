@@ -368,6 +368,14 @@ finishes the task, a duration <= 0 plays nothing. `slice.py`: goto_target
 returns after 1.00 s for a 1 s move, a second one right after lasts its
 0.5 s.
 
+wake_up and goto_sleep are one move each: their gotos and pauses become
+legs (`reachygoto`s joined by `concat`, a pause = a leg that stays put),
+goto_sleep's torque off runs when the move ends. Python's stand-down rules
+kept (awake = motors on and init held; already down = the pause alone).
+`/api/move/{running,play/wake_up,play/goto_sleep,set_target}` and the
+`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`. No sounds
+yet (media, phase 2) and no recorded-move datasets yet (HF download).
+
 ### Phase 2: media + local WebRTC
 Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,
 TURN, watchdog, incoming audio, play_sound/stop/clear, acquire/release, the

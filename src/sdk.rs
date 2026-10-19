@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use soup::prelude::*;
 
 use crate::motors::Motors;
+use crate::moves::{self, Move};
 use crate::protocol::{DaemonStatus, Message, RobotBackendStatus, ServerMsg};
 
 thread_local! {
@@ -128,12 +129,11 @@ fn dispatch(motors: &Motors, msg: Message) {
             let data = RECORDING.take().unwrap_or_default();
             broadcast(&ServerMsg::RecordedData { data }.json());
         }
-        Message::Task { uuid, req } => match motors.goto(&req, Some(uuid.clone())) {
-            // task_finished comes when the move ends.
-            Ok(true) => (),
-            Ok(false) => task_finished(&uuid, None),
-            Err(e) => task_finished(&uuid, Some(&e)),
-        },
+        Message::Task { uuid, req } => moves::play(
+            motors,
+            Move::Goto(&req),
+            Box::new(move |_, err| task_finished(&uuid, err.as_deref())),
+        ),
         // Joint-space targets, Placo, media and tracking aren't there yet.
         other => eprintln!("/ws/sdk: unsupported {other:?}"),
     }

@@ -14,10 +14,25 @@ use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 
-use crate::protocol::{GotoTask, MotorControlMode};
+use crate::protocol::MotorControlMode;
 
 /// Called from the source's streaming thread with each sample's values.
 type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
+
+/// What to do once a move has played.
+pub type OnEnd = Box<dyn FnOnce(&Motors)>;
+
+/// One goto of a move, from where the previous one ended.
+#[derive(Clone)]
+pub struct Leg {
+    pub head: [f64; 16],
+    pub body_yaw: f64,
+    pub antennas: [f64; 2],
+    /// Seconds; 0: 20 ms per magic-mm of pose distance (wake_up's rule).
+    pub duration: f64,
+    /// reachygoto's `method` nick.
+    pub method: &'static str,
+}
 
 /// The latest measured state, for the REST routes.
 #[derive(Default)]
@@ -31,8 +46,8 @@ pub struct Motors {
     mix: gst::Element,
     sink: gst::Element,
     latest: Arc<Mutex<Latest>>,
-    /// The move feeding the mixer, and the SDK task waiting for its end.
-    running: RefCell<Option<(gst::Bin, Option<String>)>>,
+    /// The move feeding the mixer, and what to do when it ends.
+    running: RefCell<Option<(gst::Bin, OnEnd)>>,
 }
 
 fn make(factory: &str, name: &str) -> gst::Element {
@@ -129,58 +144,62 @@ impl Motors {
         }
     }
 
-    /// goto_target (GotoMove) from the measured state. Ok(false) when there
-    /// is nothing to play: a move already runs (Python ignores the request)
-    /// or the duration isn't positive (Python's loop never runs).
-    pub fn goto(&self, g: &GotoTask, task: Option<String>) -> Result<bool, String> {
-        if self.running.borrow().is_some() || g.duration <= 0.0 {
-            return Ok(false);
-        }
-        let (_, start) = self.measured();
-        if start.len() < 19 {
-            return Err("no measured position yet".into());
-        }
-        let head = g.head.as_deref().unwrap_or(&start[..16]);
-        let antennas = g.antennas.as_deref().unwrap_or(&start[17..19]);
-        if head.len() != 16 || antennas.len() != 2 {
-            return Err("head must be a 4x4 matrix and antennas 2 angles".into());
-        }
-        let array = |v: &[f64]| gst::Array::new(v.iter().copied());
-        let goto = make("reachygoto", "goto");
-        goto.set_property("start-head", array(&start[..16]));
-        goto.set_property("start-body-yaw", start[16]);
-        goto.set_property("start-antennas", array(&start[17..19]));
-        goto.set_property("head", array(head));
-        goto.set_property("body-yaw", g.body_yaw.unwrap_or(start[16]));
-        goto.set_property("antennas", array(antennas));
-        goto.set_property("duration", g.duration);
-        goto.set_property_from_str("method", g.method.nick());
-        self.play(goto, task);
-        Ok(true)
+    /// A move runs: new ones are ignored, as Python's _try_start_move.
+    pub fn busy(&self) -> bool {
+        self.running.borrow().is_some()
     }
 
-    /// Feeds a move source to the mixer, paced on the clock from its first
-    /// buffer (sources start their timestamps at 0).
-    fn play(&self, source: gst::Element, task: Option<String>) {
+    /// Plays `legs` one after the other from `start` (head, body yaw,
+    /// antennas, 19 values); `on_end` runs on the main loop once the last
+    /// leg is done. The legs are reachygotos joined by concat, paced on the
+    /// clock from the first buffer (their timestamps start at 0).
+    pub fn play(&self, start: &[f64], legs: &[Leg], on_end: OnEnd) {
+        let array = |v: &[f64]| gst::Array::new(v.iter().copied());
+        let bin = gst::Bin::with_name("move");
+        let concat = make("concat", "legs");
         let sync = make("clocksync", "pace");
         sync.set_property("sync-to-first", true);
-        let bin = gst::Bin::with_name("move");
-        bin.add_many([&source, &sync]).unwrap();
-        source.link(&sync).unwrap();
+        bin.add_many([&concat, &sync]).unwrap();
+        concat.link(&sync).unwrap();
+        let (mut head, mut body_yaw, mut antennas) = (&start[..16], start[16], &start[17..19]);
+        for (i, leg) in legs.iter().enumerate() {
+            let goto = make("reachygoto", &format!("leg{i}"));
+            goto.set_property("start-head", array(head));
+            goto.set_property("start-body-yaw", body_yaw);
+            goto.set_property("start-antennas", array(antennas));
+            goto.set_property("head", array(&leg.head));
+            goto.set_property("body-yaw", leg.body_yaw);
+            goto.set_property("antennas", array(&leg.antennas));
+            goto.set_property("duration", leg.duration);
+            goto.set_property_from_str("method", leg.method);
+            bin.add(&goto).unwrap();
+            goto.link(&concat).unwrap();
+            (head, body_yaw, antennas) = (&leg.head, leg.body_yaw, &leg.antennas);
+        }
         let src = gst::GhostPad::with_target(&sync.static_pad("src").unwrap()).unwrap();
         bin.add_pad(&src).unwrap();
         self.pipeline.add(&bin).unwrap();
         src.link(&self.mix.static_pad("move").unwrap()).unwrap();
         bin.sync_state_with_parent().unwrap();
-        *self.running.borrow_mut() = Some((bin, task));
+        *self.running.borrow_mut() = Some((bin, on_end));
     }
 
-    /// On reachymix-move-ended: drops the finished move, returns its task.
-    pub fn move_ended(&self) -> Option<String> {
-        let (bin, task) = self.running.take()?;
+    /// On reachymix-move-ended: drops the finished move, returns what to run.
+    pub fn move_ended(&self) -> Option<OnEnd> {
+        let (bin, on_end) = self.running.take()?;
         let _ = bin.set_state(gst::State::Null);
         let _ = self.pipeline.remove(&bin);
-        task
+        Some(on_end)
+    }
+
+    /// The target the mixer holds (head 16, antennas 2), if any.
+    pub fn held_target(&self) -> Option<(Vec<f64>, Vec<f64>)> {
+        let get = |name| -> Vec<f64> {
+            let array: gst::Array = self.mix.property(name);
+            array.iter().filter_map(|v| v.get().ok()).collect()
+        };
+        let head = get("head");
+        (head.len() == 16).then(|| (head, get("antennas")))
     }
 
     /// The 9 present joints (body yaw, stewart 1..6, antennas) and the

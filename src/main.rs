@@ -11,6 +11,7 @@
 mod guard;
 mod mdns;
 mod motors;
+mod moves;
 mod protocol;
 mod rest;
 mod sdk;
@@ -98,8 +99,8 @@ fn main() {
                     if e.structure()
                         .is_some_and(|s| s.name() == "reachymix-move-ended") =>
                 {
-                    if let Some(uuid) = motors.move_ended() {
-                        sdk::task_finished(&uuid, None);
+                    if let Some(on_end) = motors.move_ended() {
+                        on_end(&motors);
                     }
                 }
                 MessageView::Latency(_) => {
@@ -128,6 +129,7 @@ fn main() {
     guard::install(&server);
     sdk::register(&server, motors.clone(), wireless);
     rest::register(&server, motors.clone(), wireless);
+    moves::register(&server, motors.clone());
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));

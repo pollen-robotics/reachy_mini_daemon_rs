@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
 
-use gstreachymini::pose::{as_euler_xyz, from_matrix, rotation};
-use serde::Serialize;
+use gstreachymini::pose::{Pose, as_euler_xyz, compose, from_euler_xyz, from_matrix, rotation};
+use serde::{Deserialize, Serialize};
 use soup::prelude::*;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
@@ -38,7 +38,7 @@ struct ApiDoc;
 
 /// FastAPI's error body.
 #[derive(Serialize, ToSchema)]
-struct HttpError {
+pub struct HttpError {
     detail: &'static str,
 }
 
@@ -54,8 +54,10 @@ struct ModeChanged {
 
 /// Position in meters, orientation in radians.
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Serialize, ToSchema)]
-struct XYZRPYPose {
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(default)]
+#[derive(Default)]
+pub struct XYZRPYPose {
     x: f64,
     y: f64,
     z: f64,
@@ -65,17 +67,30 @@ struct XYZRPYPose {
 }
 
 /// The 4x4 transform, row-major, translation in meters.
-#[derive(Serialize, ToSchema)]
-struct Matrix4x4Pose {
-    m: Vec<f64>,
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct Matrix4x4Pose {
+    #[schema(min_items = 16, max_items = 16)]
+    m: [f64; 16],
 }
 
+/// models.AnyPose. Matrix first: an XYZRPY pose has only defaults, so it
+/// would take any object.
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(untagged)]
-enum AnyPose {
-    XYZRPY(XYZRPYPose),
+pub enum AnyPose {
     Matrix(Matrix4x4Pose),
+    XYZRPY(XYZRPYPose),
+}
+
+impl AnyPose {
+    /// to_pose_array.
+    pub fn matrix(&self) -> Pose {
+        match self {
+            AnyPose::Matrix(p) => p.m,
+            AnyPose::XYZRPY(p) => compose(&from_euler_xyz(p.roll, p.pitch, p.yaw), [p.x, p.y, p.z]),
+        }
+    }
 }
 
 /// models.FullState: every field is sent, null when not asked for.
@@ -134,7 +149,7 @@ impl FullStateQuery {
     }
 }
 
-fn reply(msg: &soup::ServerMessage, status: u32, body: &impl Serialize) {
+pub fn reply(msg: &soup::ServerMessage, status: u32, body: &impl Serialize) {
     msg.set_status(status, None);
     msg.set_response(
         Some("application/json"),
@@ -143,8 +158,24 @@ fn reply(msg: &soup::ServerMessage, status: u32, body: &impl Serialize) {
     );
 }
 
-fn error(msg: &soup::ServerMessage, status: u32, detail: &'static str) {
+pub fn error(msg: &soup::ServerMessage, status: u32, detail: &'static str) {
     reply(msg, status, &HttpError { detail })
+}
+
+/// Adds a handler for `method` on `path` (and below: soup matches prefixes);
+/// `f` gets the request path.
+pub fn route(
+    server: &soup::Server,
+    method: &'static str,
+    path: &str,
+    f: impl Fn(&soup::ServerMessage, &str) + 'static,
+) {
+    server.add_handler(Some(path), move |_, msg, path, _| {
+        if msg.method().as_deref() != Some(method) {
+            return error(msg, 405, "Method Not Allowed");
+        }
+        f(msg, path)
+    });
 }
 
 /// The query string as key/value pairs; values here are plain booleans and
@@ -161,7 +192,7 @@ fn query(msg: &soup::ServerMessage) -> HashMap<String, String> {
 fn as_any_pose(pose: &[f64], matrix: bool) -> AnyPose {
     if matrix {
         return AnyPose::Matrix(Matrix4x4Pose {
-            m: pose[..16].to_vec(),
+            m: pose[..16].try_into().unwrap(),
         });
     }
     let [roll, pitch, yaw] = from_matrix(rotation(pose))
@@ -269,14 +300,12 @@ const DOCS: &str = r##"<!DOCTYPE html>
 /// Adds the routes to `server`.
 pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
     let get = |path: &str, f: Box<dyn Fn(&soup::ServerMessage)>| {
-        server.add_handler(Some(path), move |_, msg, _, _| {
-            if msg.method().as_deref() != Some("GET") {
-                return error(msg, 405, "Method Not Allowed");
-            }
-            f(msg)
-        });
+        route(server, "GET", path, move |msg, _| f(msg));
     };
-    let spec = ApiDoc::openapi().to_json().expect("plain data");
+    let spec = ApiDoc::openapi()
+        .merge_from(crate::moves::MoveApi::openapi())
+        .to_json()
+        .expect("plain data");
     get(
         "/openapi.json",
         Box::new(move |msg| {
@@ -323,10 +352,7 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
     );
 
     let m = motors.clone();
-    server.add_handler(Some("/api/motors/set_mode"), move |_, msg, path, _| {
-        if msg.method().as_deref() != Some("POST") {
-            return error(msg, 405, "Method Not Allowed");
-        }
+    route(server, "POST", "/api/motors/set_mode", move |msg, path| {
         set_motor_mode(msg, &m, path.rsplit('/').next().unwrap_or_default())
     });
 
