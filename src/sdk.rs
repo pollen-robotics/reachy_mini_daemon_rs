@@ -63,7 +63,7 @@ pub fn now_iso() -> String {
 pub fn daemon_status(motors: &Motors, wireless: bool) -> String {
     json!({
         "type": "daemon_status",
-        "robot_name": "reachy_mini",
+        "robot_name": crate::mdns::robot_name(),
         "state": "running",
         "wireless_version": wireless,
         "desktop_app_daemon": false,

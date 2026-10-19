@@ -9,6 +9,7 @@
 //! mockbus), for clients without a robot.
 
 mod guard;
+mod mdns;
 mod motors;
 mod protocol;
 mod rest;
@@ -36,7 +37,7 @@ extern "C" fn on_signal(_: i32) {
 struct Args {
     serialport: String,
     mock_bus: bool,
-    port: u32,
+    port: u16,
 }
 
 /// The Python daemon's flag names, so launchers keep working.
@@ -119,8 +120,12 @@ fn main() {
     sdk::register(&server, motors.clone(), wireless);
     rest::register(&server, motors.clone(), wireless);
     server
-        .listen_all(a.port, soup::ServerListenOptions::empty())
+        .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
+    // No avahi (a laptop container) only costs discovery.
+    let _mdns = mdns::publish(a.port, wireless)
+        .inspect_err(|e| eprintln!("mDNS: not published: {e}"))
+        .ok();
     {
         let motors = motors.clone();
         glib::timeout_add_local(Duration::from_secs(1), move || {
