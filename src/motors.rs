@@ -9,11 +9,12 @@
 //! reachymix ─ reachyik ─ reachyminisink
 //! ```
 
+use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 
-use crate::protocol::MotorControlMode;
+use crate::protocol::{GotoTask, MotorControlMode};
 
 /// Called from the source's streaming thread with each sample's values.
 type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
@@ -30,6 +31,8 @@ pub struct Motors {
     mix: gst::Element,
     sink: gst::Element,
     latest: Arc<Mutex<Latest>>,
+    /// The move feeding the mixer, and the SDK task waiting for its end.
+    running: RefCell<Option<(gst::Bin, Option<String>)>>,
 }
 
 fn make(factory: &str, name: &str) -> gst::Element {
@@ -122,7 +125,62 @@ impl Motors {
             mix,
             sink,
             latest,
+            running: RefCell::default(),
         }
+    }
+
+    /// goto_target (GotoMove) from the measured state. Ok(false) when there
+    /// is nothing to play: a move already runs (Python ignores the request)
+    /// or the duration isn't positive (Python's loop never runs).
+    pub fn goto(&self, g: &GotoTask, task: Option<String>) -> Result<bool, String> {
+        if self.running.borrow().is_some() || g.duration <= 0.0 {
+            return Ok(false);
+        }
+        let (_, start) = self.measured();
+        if start.len() < 19 {
+            return Err("no measured position yet".into());
+        }
+        let head = g.head.as_deref().unwrap_or(&start[..16]);
+        let antennas = g.antennas.as_deref().unwrap_or(&start[17..19]);
+        if head.len() != 16 || antennas.len() != 2 {
+            return Err("head must be a 4x4 matrix and antennas 2 angles".into());
+        }
+        let array = |v: &[f64]| gst::Array::new(v.iter().copied());
+        let goto = make("reachygoto", "goto");
+        goto.set_property("start-head", array(&start[..16]));
+        goto.set_property("start-body-yaw", start[16]);
+        goto.set_property("start-antennas", array(&start[17..19]));
+        goto.set_property("head", array(head));
+        goto.set_property("body-yaw", g.body_yaw.unwrap_or(start[16]));
+        goto.set_property("antennas", array(antennas));
+        goto.set_property("duration", g.duration);
+        goto.set_property_from_str("method", g.method.nick());
+        self.play(goto, task);
+        Ok(true)
+    }
+
+    /// Feeds a move source to the mixer, paced on the clock from its first
+    /// buffer (sources start their timestamps at 0).
+    fn play(&self, source: gst::Element, task: Option<String>) {
+        let sync = make("clocksync", "pace");
+        sync.set_property("sync-to-first", true);
+        let bin = gst::Bin::with_name("move");
+        bin.add_many([&source, &sync]).unwrap();
+        source.link(&sync).unwrap();
+        let src = gst::GhostPad::with_target(&sync.static_pad("src").unwrap()).unwrap();
+        bin.add_pad(&src).unwrap();
+        self.pipeline.add(&bin).unwrap();
+        src.link(&self.mix.static_pad("move").unwrap()).unwrap();
+        bin.sync_state_with_parent().unwrap();
+        *self.running.borrow_mut() = Some((bin, task));
+    }
+
+    /// On reachymix-move-ended: drops the finished move, returns its task.
+    pub fn move_ended(&self) -> Option<String> {
+        let (bin, task) = self.running.take()?;
+        let _ = bin.set_state(gst::State::Null);
+        let _ = self.pipeline.remove(&bin);
+        task
     }
 
     /// The 9 present joints (body yaw, stewart 1..6, antennas) and the

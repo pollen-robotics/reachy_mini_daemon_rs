@@ -84,7 +84,8 @@ fn main() {
     // latency changes redistributed.
     let bus = motors.pipeline.bus().unwrap();
     let _watch = {
-        let (main_loop, pipeline) = (main_loop.clone(), motors.pipeline.clone());
+        let (main_loop, pipeline, motors) =
+            (main_loop.clone(), motors.pipeline.clone(), motors.clone());
         bus.add_watch_local(move |_, msg| {
             use gst::MessageView;
             match msg.view() {
@@ -93,6 +94,14 @@ fn main() {
                     main_loop.quit();
                 }
                 MessageView::Warning(w) => eprintln!("motor pipeline: {}", w.error()),
+                MessageView::Element(e)
+                    if e.structure()
+                        .is_some_and(|s| s.name() == "reachymix-move-ended") =>
+                {
+                    if let Some(uuid) = motors.move_ended() {
+                        sdk::task_finished(&uuid, None);
+                    }
+                }
                 MessageView::Latency(_) => {
                     let _ = pipeline.recalculate_latency();
                 }

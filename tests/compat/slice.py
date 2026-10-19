@@ -2,7 +2,8 @@
 
 Connect, enable the motors, glide the head up and 20 degrees left with a
 50 Hz stream of set_target (as SDK apps do), read the measured pose back
-(reachyminisrc ! reachyfk), glide back down to the sleep pose, release.
+(reachyminisrc ! reachyfk), goto_target 15 degrees right, glide back down
+to the sleep pose (set_target works again after a move), release.
 Run with reachy_mini's venv:
 
     <reachy_mini>/.venv/bin/python -I tests/compat/slice.py [host]
@@ -74,12 +75,19 @@ with ReachyMini(host=host, media_backend="no_media", connection_mode="network") 
     head, antennas = mini.get_current_joint_positions()
     print(f"joints: head {np.round(head, 3).tolist()}, antennas {np.round(antennas, 3).tolist()}")
 
-    try:
-        mini.goto_target(head=create_head_pose(), duration=0.5)
-        goto_error = None
-    except Exception as e:  # moves come in phase 1: a task error, not a timeout
-        goto_error = str(e)
-    print(f"goto_target: {goto_error}")
+    # A task the daemon plays; the SDK blocks until its task_progress.
+    t0 = time.time()
+    mini.goto_target(head=create_head_pose(yaw=-15, degrees=True), duration=1.0)
+    goto_s = time.time() - t0
+    time.sleep(0.3)
+    right = yaw_deg(mini)
+    print(f"goto_target to yaw=-15 returned after {goto_s:.2f} s: yaw {right:.1f} deg")
+    # A second move relinks the mixer's move pad; the first one's removal
+    # must not end it early.
+    t0 = time.time()
+    mini.goto_target(head=create_head_pose(), duration=0.5)
+    again_s = time.time() - t0
+    print(f"goto_target back to center returned after {again_s:.2f} s")
 
     glide(mini, SLEEP_HEAD_POSE)
     mini.disable_motors()
@@ -91,5 +99,7 @@ swing = left - center
 print(f"swing: {swing:.1f} deg")
 assert abs(swing - 20) < 3, swing
 assert len(recorded) > 50, len(recorded)
-assert goto_error and "not implemented" in goto_error, goto_error
+assert abs(right - center + 15) < 3, right
+assert 1.0 <= goto_s < 1.5, goto_s
+assert 0.5 <= again_s < 1.0, again_s
 print("OK")

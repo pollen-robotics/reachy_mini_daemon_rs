@@ -359,6 +359,15 @@ goto/task/wake_up/goto_sleep/recorded (HF cache)/uploaded/stop/cancel;
 `ws/set_target`. Compat: SDK `goto_target` task round-trip, emotions with
 sound, wake_up/goto_sleep by eye.
 
+Status 2026-10-19: goto tasks run. A move is a bin `source ! clocksync
+sync-to-first=true` (no fallback needed on 1.26.2) added while PLAYING and
+linked to `reachymix.move`; the mixer's `reachymix-move-ended` (posted once
+per move, EOS or unlink) removes the bin and answers the task on the bus
+watch. Python's rules kept: a move while one runs is a no-op that still
+finishes the task, a duration <= 0 plays nothing. `slice.py`: goto_target
+returns after 1.00 s for a 1 s move, a second one right after lasts its
+0.5 s.
+
 ### Phase 2: media + local WebRTC
 Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,
 TURN, watchdog, incoming audio, play_sound/stop/clear, acquire/release, the

@@ -89,6 +89,19 @@ pub fn daemon_status_json(motors: &Motors, wireless: bool) -> String {
     serde_json::to_string(&daemon_status(motors, wireless)).expect("plain data")
 }
 
+/// A goto task is over: the SDK's goto_target returns (or raises `error`).
+pub fn task_finished(uuid: &str, error: Option<&str>) {
+    broadcast(
+        &ServerMsg::TaskProgress {
+            uuid,
+            finished: true,
+            error,
+            timestamp: now_iso(),
+        }
+        .json(),
+    )
+}
+
 /// Backend.process_command for /ws/sdk: replies are discarded there, so
 /// only side effects and broadcasts matter.
 fn dispatch(motors: &Motors, msg: Message) {
@@ -115,16 +128,12 @@ fn dispatch(motors: &Motors, msg: Message) {
             let data = RECORDING.take().unwrap_or_default();
             broadcast(&ServerMsg::RecordedData { data }.json());
         }
-        // Moves come in phase 1: fail the task now rather than time the SDK out.
-        Message::Task { uuid, .. } => broadcast(
-            &ServerMsg::TaskProgress {
-                uuid: &uuid,
-                finished: true,
-                error: Some("goto is not implemented in this daemon yet"),
-                timestamp: now_iso(),
-            }
-            .json(),
-        ),
+        Message::Task { uuid, req } => match motors.goto(&req, Some(uuid.clone())) {
+            // task_finished comes when the move ends.
+            Ok(true) => (),
+            Ok(false) => task_finished(&uuid, None),
+            Err(e) => task_finished(&uuid, Some(&e)),
+        },
         // Joint-space targets, Placo, media and tracking aren't there yet.
         other => eprintln!("/ws/sdk: unsupported {other:?}"),
     }

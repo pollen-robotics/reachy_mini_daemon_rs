@@ -89,11 +89,45 @@ pub enum Message {
     AppendRecord {
         record: Value,
     },
-    /// TaskRequest (the SDK's goto_target). Its GotoTaskRequest body comes
-    /// with moves in phase 1.
+    /// TaskRequest: the SDK's goto_target. PlayMoveTaskRequest isn't sent
+    /// by any SDK (Python's /ws/sdk only logs it), so it fails to parse.
     Task {
         uuid: String,
+        req: GotoTask,
     },
+}
+
+/// io.protocol.GotoTaskRequest; a missing part keeps the measured one.
+#[derive(Debug, Deserialize)]
+pub struct GotoTask {
+    pub head: Option<Vec<f64>>,
+    pub antennas: Option<Vec<f64>>,
+    pub duration: f64,
+    pub method: Interpolation,
+    pub body_yaw: Option<f64>,
+}
+
+/// utils.interpolation.InterpolationTechnique.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Interpolation {
+    Linear,
+    #[serde(rename = "minjerk")]
+    MinJerk,
+    EaseInOut,
+    Cartoon,
+}
+
+impl Interpolation {
+    /// reachygoto's `method` nick.
+    pub fn nick(self) -> &'static str {
+        match self {
+            Interpolation::Linear => "linear",
+            Interpolation::MinJerk => "minjerk",
+            Interpolation::EaseInOut => "ease-in-out",
+            Interpolation::Cartoon => "cartoon",
+        }
+    }
 }
 
 /// Server messages of io.protocol.AnyServerMsg the daemon sends so far
