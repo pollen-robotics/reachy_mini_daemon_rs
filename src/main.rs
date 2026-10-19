@@ -10,6 +10,7 @@
 
 mod motors;
 mod protocol;
+mod rest;
 mod sdk;
 
 use std::rc::Rc;
@@ -17,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gst::prelude::*;
+use soup::prelude::*;
 
 static QUIT: AtomicBool = AtomicBool::new(false);
 
@@ -111,7 +113,12 @@ fn main() {
         .expect("motor pipeline to PLAYING");
 
     let wireless = !a.mock_bus;
-    let _server = sdk::serve(a.port, motors.clone(), wireless);
+    let server = soup::Server::builder().build();
+    sdk::register(&server, motors.clone(), wireless);
+    rest::register(&server, motors.clone(), wireless);
+    server
+        .listen_all(a.port, soup::ServerListenOptions::empty())
+        .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
     {
         let motors = motors.clone();
         glib::timeout_add_local(Duration::from_secs(1), move || {
@@ -134,7 +141,7 @@ fn main() {
         });
     }
 
-    println!("Serving /ws/sdk on :{}, motors on {port}", a.port);
+    println!("Serving /ws/sdk and /api on :{}, motors on {port}", a.port);
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);

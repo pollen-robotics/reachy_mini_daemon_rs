@@ -52,7 +52,7 @@ pub fn head_pose(target: &[f64]) -> String {
     .json()
 }
 
-fn now_iso() -> String {
+pub fn now_iso() -> String {
     glib::DateTime::now_local()
         .and_then(|t| t.format_iso8601())
         .map(|s| s.to_string())
@@ -127,9 +127,8 @@ fn dispatch(motors: &Motors, msg: Message) {
     }
 }
 
-/// Serves `/ws/sdk` on `port`, all interfaces.
-pub fn serve(port: u32, motors: Rc<Motors>, wireless: bool) -> soup::Server {
-    let server = soup::Server::builder().build();
+/// Adds `/ws/sdk` to `server`.
+pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
     server.add_websocket_handler(Some("/ws/sdk"), None, &[], move |_, _, _, conn| {
         // The SDK waits for a status after connecting: don't make it wait a second.
         conn.send_text(&daemon_status(&motors, wireless));
@@ -146,8 +145,4 @@ pub fn serve(port: u32, motors: Rc<Motors>, wireless: bool) -> soup::Server {
             }
         });
     });
-    server
-        .listen_all(port, soup::ServerListenOptions::empty())
-        .unwrap_or_else(|e| panic!("listen on :{port}: {e}"));
-    server
 }

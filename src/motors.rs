@@ -9,15 +9,25 @@
 //! reachymix ─ reachyik ─ reachyminisink
 //! ```
 
+use std::sync::{Arc, Mutex};
+
 use gst::prelude::*;
 
 /// Called from the source's streaming thread with each sample's values.
 type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
 
+/// The latest measured state, for the REST routes.
+#[derive(Default)]
+struct Latest {
+    joints: Vec<f64>,
+    pose: Vec<f64>,
+}
+
 pub struct Motors {
     pub pipeline: gst::Pipeline,
     mix: gst::Element,
     sink: gst::Element,
+    latest: Arc<Mutex<Latest>>,
 }
 
 fn make(factory: &str, name: &str) -> gst::Element {
@@ -62,6 +72,17 @@ impl Motors {
     /// The pipeline on `port`, motors left as they are (torque off at boot,
     /// like the Python daemon without --wake-up-on-start).
     pub fn new(port: &str, on_joints: OnSample, on_pose: OnSample) -> Motors {
+        let latest = Arc::new(Mutex::new(Latest::default()));
+        let keep = latest.clone();
+        let on_joints: OnSample = Box::new(move |j| {
+            keep.lock().unwrap().joints = j.to_vec();
+            on_joints(j)
+        });
+        let keep = latest.clone();
+        let on_pose: OnSample = Box::new(move |p| {
+            keep.lock().unwrap().pose = p.to_vec();
+            on_pose(p)
+        });
         let positions = make("reachyminisrc", "positions");
         positions.set_property("serial-port", port);
         let joints_tee = make("tee", "joints_tee");
@@ -98,7 +119,16 @@ impl Motors {
             pipeline,
             mix,
             sink,
+            latest,
         }
+    }
+
+    /// The 9 present joints (body yaw, stewart 1..6, antennas) and the
+    /// measured target (head 4x4 row-major, body yaw, antennas); empty before
+    /// the first read.
+    pub fn measured(&self) -> (Vec<f64>, Vec<f64>) {
+        let l = self.latest.lock().unwrap();
+        (l.joints.clone(), l.pose.clone())
     }
 
     /// set_target / set_full_target: any subset of the three parts.
