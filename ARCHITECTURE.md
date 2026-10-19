@@ -297,6 +297,14 @@ joint -0.133 vs -0.135 rad. The few degrees off absolute are the robot (rest
 body yaw kept by set_target, calibration residual), so the check is the
 commanded 20 deg swing.
 
+Timing on the robot (2026-10-19, gst-plugins-rs tracers, the slice script
+streaming set_target at 50 Hz, Python daemon stopped): mixer tick interval
+20.00 ms (p1 19.97, p99 20.03, max 20.06), lateness when pushed p99 0.16 ms
+(target was < 2 ms); position reads 50.00 Hz, p99 lateness 1.8 ms (under the
+2 ms the source declares); a tick costs 1.9 ms median, 2.8 ms p99 (IK about
+0.1 ms, the rest the bus write) out of 20. Sharing the bus between source
+and sink costs nothing visible.
+
 0. Spike (1 day): `soup3` WS server broadcasting 50 Hz JSON to 3 clients + an
    HTTPS SSE client against central, in the native Docker image. Go/no-go for
    the single-loop design.

@@ -137,4 +137,7 @@ fn main() {
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);
+    // As gst-launch does: tracers write their files when GStreamer goes down.
+    // Nothing touches GStreamer after this; the process ends.
+    unsafe { gst::deinit() };
 }
