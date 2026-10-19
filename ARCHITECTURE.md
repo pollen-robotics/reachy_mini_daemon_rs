@@ -373,8 +373,15 @@ legs (`reachygoto`s joined by `concat`, a pause = a leg that stays put),
 goto_sleep's torque off runs when the move ends. Python's stand-down rules
 kept (awake = motors on and init held; already down = the pause alone).
 `/api/move/{running,play/wake_up,play/goto_sleep,set_target}` and the
-`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`. No sounds
-yet (media, phase 2) and no recorded-move datasets yet (HF download).
+`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`.
+
+Recorded moves: `filesrc ! reachymoveparse ! reachyinterp` in the same move
+bin, from the HF cache's snapshot layout (`refs/main` → `snapshots/<rev>`,
+`*.json` and `data/*.json`); `recorded-move-datasets/list` and
+`play/recorded-move-dataset`. Dataset names must be hub ids (they become a
+path). An emotion plays in its recorded length (inquiring1: 2.14 s). Still
+missing: the download when a dataset isn't cached (a `SoupSession` against
+the hub API; Python preloads at boot), and sounds (media, phase 2).
 
 ### Phase 2: media + local WebRTC
 Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,

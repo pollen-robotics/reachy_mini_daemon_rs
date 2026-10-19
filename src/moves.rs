@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Moves: goto_target, wake_up and goto_sleep (daemon/backend/abstract.py)
-//! as chains of gotos the motor pipeline plays, and the /api/move routes
+//! as chains of gotos the motor pipeline plays, recorded moves from the HF
+//! datasets (motion/recorded_move.py), and the /api/move routes
 //! (routers/move.py). One move at a time: a move asked for while one runs
 //! plays nothing and is over at once, as Python's _try_start_move.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use gstreachymini::pose::{
@@ -21,7 +24,14 @@ use crate::protocol::{GotoTask, MotorControlMode};
 use crate::rest::{AnyPose, HttpError, error, reply, route};
 
 #[derive(OpenApi)]
-#[openapi(paths(running, play_wake_up, play_goto_sleep, set_target))]
+#[openapi(paths(
+    running,
+    play_wake_up,
+    play_goto_sleep,
+    list_recorded_move_dataset,
+    play_recorded_move_dataset,
+    set_target
+))]
 pub struct MoveApi;
 
 thread_local! {
@@ -40,6 +50,9 @@ pub enum Move<'a> {
     Goto(&'a GotoTask),
     WakeUp,
     GotoSleep,
+    /// A RecordedMove JSON, played as recorded (no goto to its start, as
+    /// the play/recorded-move-dataset route).
+    Recorded(PathBuf),
 }
 
 /// What a move plays from where the head is: the legs, and whether the
@@ -168,6 +181,9 @@ pub fn play(motors: &Motors, what: Move, done: Done) {
         Move::Goto(g) => goto(&start, g),
         Move::WakeUp => Ok(wake_up(motors)),
         Move::GotoSleep => Ok(goto_sleep(motors, &start)),
+        Move::Recorded(path) => {
+            return motors.play_recorded(&path, Box::new(move |m| done(m, None)));
+        }
     };
     match plan {
         Ok(Some((legs, torque_off))) => motors.play(
@@ -183,6 +199,46 @@ pub fn play(motors: &Motors, what: Move, done: Done) {
         Ok(None) => done(motors, None),
         Err(e) => done(motors, Some(e)),
     }
+}
+
+/// A dataset's moves by name, from the local HF cache: snapshot_download's
+/// layout, `<hub>/datasets--<org>--<name>/snapshots/<refs/main>/`, moves as
+/// `*.json` there and in `data/`. None if the name isn't a dataset id or the
+/// dataset isn't cached.
+// shortcut: cache only, no download; the Python daemon fills the robot's
+// cache at boot. Download over a soup session before dropping it.
+fn dataset(name: &str) -> Option<BTreeMap<String, PathBuf>> {
+    // Hub ids only: the name ends up in a filesystem path.
+    let valid = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('.')
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    let (org, repo) = name.split_once('/')?;
+    if !valid(org) || !valid(repo) {
+        return None;
+    }
+    let hub = std::env::var_os("HF_HUB_CACHE")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HF_HOME").map(|h| PathBuf::from(h).join("hub")))
+        .unwrap_or_else(|| glib::home_dir().join(".cache/huggingface/hub"));
+    let repo = hub.join(format!("datasets--{org}--{repo}"));
+    let rev = std::fs::read_to_string(repo.join("refs/main")).ok()?;
+    let dir = repo.join("snapshots").join(rev.trim());
+    let mut moves = BTreeMap::new();
+    for d in [dir.clone(), dir.join("data")] {
+        for entry in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "json")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            {
+                moves.insert(stem.to_owned(), path);
+            }
+        }
+    }
+    dir.is_dir().then_some(moves)
 }
 
 /// routers/move.py's MoveUUID.
@@ -269,6 +325,45 @@ fn play_goto_sleep(motors: &Motors) -> MoveUuid {
     start_task(motors, Move::GotoSleep)
 }
 
+/// List available recorded moves in a dataset.
+#[utoipa::path(
+    get,
+    path = "/api/move/recorded-move-datasets/list/{dataset_name}",
+    params(("dataset_name" = String, Path, description = "HF dataset id, org/name")),
+    responses((status = 200, body = Vec<String>), (status = 404, body = HttpError))
+)]
+fn list_recorded_move_dataset(msg: &soup::ServerMessage, dataset_name: &str) {
+    match dataset(dataset_name) {
+        Some(moves) => reply(msg, 200, &moves.keys().collect::<Vec<_>>()),
+        None => error(msg, 404, "dataset not found in the local cache"),
+    }
+}
+
+/// Request the robot to play a predefined recorded move from a dataset.
+#[utoipa::path(
+    post,
+    path = "/api/move/play/recorded-move-dataset/{dataset_name}/{move_name}",
+    params(
+        ("dataset_name" = String, Path, description = "HF dataset id, org/name"),
+        ("move_name" = String, Path),
+    ),
+    responses((status = 200, body = MoveUuid), (status = 404, body = HttpError))
+)]
+fn play_recorded_move_dataset(
+    msg: &soup::ServerMessage,
+    motors: &Motors,
+    dataset_name: &str,
+    move_name: &str,
+) {
+    let Some(moves) = dataset(dataset_name) else {
+        return error(msg, 404, "dataset not found in the local cache");
+    };
+    match moves.get(move_name) {
+        Some(path) => reply(msg, 200, &start_task(motors, Move::Recorded(path.clone()))),
+        None => error(msg, 404, "move not found in the dataset"),
+    }
+}
+
 /// Set a single FullBodyTarget; ignored while a move runs.
 #[utoipa::path(
     post,
@@ -310,6 +405,21 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>) {
         "/api/move/play/goto_sleep",
         move |msg, _| reply(msg, 200, &play_goto_sleep(&m)),
     );
+    const LIST: &str = "/api/move/recorded-move-datasets/list/";
+    route(server, "GET", LIST, |msg, path| {
+        list_recorded_move_dataset(msg, path.strip_prefix(LIST).unwrap_or_default())
+    });
+    const PLAY: &str = "/api/move/play/recorded-move-dataset/";
+    let m = motors.clone();
+    route(server, "POST", PLAY, move |msg, path| {
+        let rest = path.strip_prefix(PLAY).unwrap_or_default();
+        match rest.rsplit_once('/') {
+            Some((dataset_name, move_name)) => {
+                play_recorded_move_dataset(msg, &m, dataset_name, move_name)
+            }
+            None => error(msg, 404, "expected <org>/<dataset>/<move>"),
+        }
+    });
     let m = motors.clone();
     route(server, "POST", "/api/move/set_target", move |msg, _| {
         let body = msg.request_body().and_then(|b| b.flatten());

@@ -151,16 +151,12 @@ impl Motors {
 
     /// Plays `legs` one after the other from `start` (head, body yaw,
     /// antennas, 19 values); `on_end` runs on the main loop once the last
-    /// leg is done. The legs are reachygotos joined by concat, paced on the
-    /// clock from the first buffer (their timestamps start at 0).
+    /// leg is done. The legs are reachygotos joined by concat.
     pub fn play(&self, start: &[f64], legs: &[Leg], on_end: OnEnd) {
         let array = |v: &[f64]| gst::Array::new(v.iter().copied());
         let bin = gst::Bin::with_name("move");
         let concat = make("concat", "legs");
-        let sync = make("clocksync", "pace");
-        sync.set_property("sync-to-first", true);
-        bin.add_many([&concat, &sync]).unwrap();
-        concat.link(&sync).unwrap();
+        bin.add(&concat).unwrap();
         let (mut head, mut body_yaw, mut antennas) = (&start[..16], start[16], &start[17..19]);
         for (i, leg) in legs.iter().enumerate() {
             let goto = make("reachygoto", &format!("leg{i}"));
@@ -176,6 +172,29 @@ impl Motors {
             goto.link(&concat).unwrap();
             (head, body_yaw, antennas) = (&leg.head, leg.body_yaw, &leg.antennas);
         }
+        self.feed(bin, &concat, on_end);
+    }
+
+    /// Plays a recorded move (RecordedMove JSON) as recorded, resampled on
+    /// the mixer's grid.
+    pub fn play_recorded(&self, path: &std::path::Path, on_end: OnEnd) {
+        let bin = gst::Bin::with_name("move");
+        let file = make("filesrc", "file");
+        file.set_property("location", path);
+        let parse = make("reachymoveparse", "parse");
+        let interp = make("reachyinterp", "interp");
+        bin.add_many([&file, &parse, &interp]).unwrap();
+        gst::Element::link_many([&file, &parse, &interp]).unwrap();
+        self.feed(bin, &interp, on_end);
+    }
+
+    /// Links `bin`'s targets out of `last` to the mixer's move pad, paced on
+    /// the clock from the first buffer (move timestamps start at 0).
+    fn feed(&self, bin: gst::Bin, last: &gst::Element, on_end: OnEnd) {
+        let sync = make("clocksync", "pace");
+        sync.set_property("sync-to-first", true);
+        bin.add(&sync).unwrap();
+        last.link(&sync).unwrap();
         let src = gst::GhostPad::with_target(&sync.static_pad("src").unwrap()).unwrap();
         bin.add_pad(&src).unwrap();
         self.pipeline.add(&bin).unwrap();

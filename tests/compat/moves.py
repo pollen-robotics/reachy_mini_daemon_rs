@@ -1,7 +1,9 @@
 """The /api/move routes, checked against the Python daemon's models.
 
 wake_up, its stand-down when already up, set_target (REST and WebSocket),
-goto_sleep and its torque off, and the ws/updates events. Run with
+a recorded emotion from the HF cache, goto_sleep and its torque off, and
+the ws/updates events. The daemon needs the emotions dataset in its HF
+cache (HF_HUB_CACHE). Run with
 reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 
     <reachy_mini>/.venv/bin/python -I tests/compat/moves.py [host]
@@ -10,6 +12,7 @@ reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 import json
 import sys
 import time
+import urllib.error
 import urllib.request
 
 import numpy as np
@@ -28,6 +31,14 @@ def call(path: str, method: str = "GET", body: object = None) -> object:
     req = urllib.request.Request(base + path, data=data, method=method, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=5) as r:
         return json.loads(r.read())
+
+
+def status(path: str, method: str = "GET") -> int:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(base + path, method=method), timeout=5) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
 
 
 def state() -> FullState:
@@ -85,6 +96,22 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
     time.sleep(0.3)
     assert abs(state().body_yaw - 0.1) < 1e-2
     print("set_target: REST (xyzrpy, matrix) and WebSocket")
+
+    # A recorded emotion from the HF cache, 2.14 s long.
+    emotions = "pollen-robotics/reachy-mini-emotions-library"
+    names = call(f"/api/move/recorded-move-datasets/list/{emotions}")
+    assert "inquiring1" in names and len(names) > 50, names
+    move = MoveUUID.model_validate(call(f"/api/move/play/recorded-move-dataset/{emotions}/inquiring1", "POST"))
+    took = wait_done(updates, str(move.uuid))
+    assert 2.1 <= took < 2.6, took
+    for bad in (
+        "/api/move/recorded-move-datasets/list/nobody/nothing",
+        "/api/move/recorded-move-datasets/list/..%2F..%2F..%2Fetc",
+        "/api/move/recorded-move-datasets/list/../../etc",
+    ):
+        assert status(bad) in (400, 404), bad  # soup refuses some itself
+    assert status(f"/api/move/play/recorded-move-dataset/{emotions}/nothing", "POST") == 404
+    print(f"recorded move: {len(names)} emotions listed, inquiring1 played in {took:.2f} s")
 
     move = MoveUUID.model_validate(call("/api/move/play/goto_sleep", "POST"))
     time.sleep(0.5)
