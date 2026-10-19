@@ -11,6 +11,7 @@ gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
 # libsoup 3.6 on ReachyMiniOS (trixie).
 soup = { package = "soup3", version = "0.9", features = ["v3_6"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The elements, linked in (plugin_register_static); local until it has a release.
 gstreachymini = { package = "reachy-mini-gst", path = "../../reachy_mini_gst" }

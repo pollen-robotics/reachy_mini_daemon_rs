@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The wire contract of `/ws/sdk`, from reachy_mini's io/protocol.py: what
+//! the Python SDK sends, and what the daemon sends back. Only the messages
+//! that travel on `/ws/sdk`; the JS SDK's data-channel commands come with
+//! the media (phase 2). tests/fixtures/sdk_commands.jsonl is the SDK's own
+//! output (tests/compat/capture_sdk_commands.py); every line must parse.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// io.protocol.AnyMessage, as the Python SDK uses it.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Message {
+    SetTarget {
+        head: Vec<f64>,
+    },
+    SetFullTarget {
+        head: Option<Vec<f64>>,
+        antennas: Option<Vec<f64>>,
+        body_yaw: Option<f64>,
+    },
+    SetBodyYaw {
+        body_yaw: f64,
+    },
+    SetAntennas {
+        antennas: Vec<f64>,
+    },
+    SetHeadJoints,
+    SetTorque {
+        on: bool,
+        ids: Option<Vec<String>>,
+    },
+    SetGravityCompensation,
+    SetAutomaticBodyYaw {
+        enabled: bool,
+    },
+    SetSpeechOffsets {
+        offsets: Vec<f64>,
+    },
+    SetWobbling,
+    SetHeadTracking,
+    StartRecording,
+    StopRecording,
+    AppendRecord {
+        record: Value,
+    },
+    /// TaskRequest (the SDK's goto_target). Its GotoTaskRequest body comes
+    /// with moves in phase 1.
+    Task {
+        uuid: String,
+    },
+}
+
+/// Server messages of io.protocol.AnyServerMsg the daemon sends so far
+/// (daemon_status is built in sdk.rs: mostly constants).
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMsg<'a> {
+    JointPositions {
+        head_joint_positions: &'a [f64],
+        antennas_joint_positions: &'a [f64],
+    },
+    HeadPose {
+        head_pose: Vec<&'a [f64]>,
+    },
+    TaskProgress {
+        uuid: &'a str,
+        finished: bool,
+        error: Option<&'a str>,
+        timestamp: String,
+    },
+    RecordedData {
+        data: Vec<Value>,
+    },
+}
+
+impl ServerMsg<'_> {
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).expect("plain data")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_everything_the_python_sdk_sends() {
+        let lines = include_str!("../tests/fixtures/sdk_commands.jsonl");
+        let mut types = std::collections::BTreeSet::new();
+        for line in lines.lines() {
+            let msg: Message = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));
+            types.insert(
+                format!("{msg:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap()
+                    .to_owned(),
+            );
+        }
+        // Every variant shows up in what the SDK sends.
+        assert_eq!(types.len(), 15, "{types:?}");
+    }
+}

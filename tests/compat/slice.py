@@ -10,12 +10,16 @@ Run with reachy_mini's venv:
 host defaults to localhost (a daemon started with --mock-bus).
 """
 
+import json
 import sys
 import time
 
 import numpy as np
 
+from websockets.sync.client import connect
+
 from reachy_mini import ReachyMini
+from reachy_mini.io.protocol import server_msg_adapter
 from reachy_mini.reachy_mini import SLEEP_HEAD_POSE
 from reachy_mini.utils import create_head_pose
 from reachy_mini.utils.interpolation import linear_pose_interpolation
@@ -40,21 +44,42 @@ def glide(mini: ReachyMini, target: np.ndarray, seconds: float = 2.0) -> None:
     time.sleep(0.5)
 
 
+# The SDK drops messages that don't validate: check them strictly first.
+with connect(f"ws://{host}:8000/ws/sdk") as ws:
+    seen: dict[str, int] = {}
+    t0 = time.time()
+    while time.time() - t0 < 1.5:
+        raw = ws.recv(timeout=1.5)
+        msg = server_msg_adapter.validate_json(raw)
+        seen[msg.type] = seen.get(msg.type, 0) + 1
+print(f"server messages in 1.5 s, all valid: {seen}")
+assert {"joint_positions", "head_pose", "daemon_status"} <= set(seen), seen
+
 with ReachyMini(host=host, media_backend="no_media", connection_mode="network") as mini:
     status = mini.client.get_status()
     print(f"connected: {status.state.value}, motors {status.backend_status.motor_control_mode.value}")
 
     mini.enable_motors()
+    mini.start_recording()
     glide(mini, create_head_pose(yaw=20, degrees=True))
     left = yaw_deg(mini)
     print(f"yaw after gliding to yaw=20: {left:.1f} deg")
 
+    recorded = mini.stop_recording()
+    print(f"recorded {len(recorded)} set_target calls")
     glide(mini, create_head_pose())
     center = yaw_deg(mini)
     print(f"yaw after gliding back: {center:.1f} deg")
 
     head, antennas = mini.get_current_joint_positions()
     print(f"joints: head {np.round(head, 3).tolist()}, antennas {np.round(antennas, 3).tolist()}")
+
+    try:
+        mini.goto_target(head=create_head_pose(), duration=0.5)
+        goto_error = None
+    except Exception as e:  # moves come in phase 1: a task error, not a timeout
+        goto_error = str(e)
+    print(f"goto_target: {goto_error}")
 
     glide(mini, SLEEP_HEAD_POSE)
     mini.disable_motors()
@@ -65,4 +90,6 @@ with ReachyMini(host=host, media_backend="no_media", connection_mode="network") 
 swing = left - center
 print(f"swing: {swing:.1f} deg")
 assert abs(swing - 20) < 3, swing
+assert len(recorded) > 50, len(recorded)
+assert goto_error and "not implemented" in goto_error, goto_error
 print("OK")

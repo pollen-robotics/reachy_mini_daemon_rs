@@ -9,6 +9,7 @@
 //! mockbus), for clients without a robot.
 
 mod motors;
+mod protocol;
 mod sdk;
 
 use std::rc::Rc;

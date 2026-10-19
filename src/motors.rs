@@ -119,6 +119,14 @@ impl Motors {
         }
     }
 
+    /// set_speech_offsets: (x, y, z in m, roll, pitch, yaw in rad), world frame.
+    pub fn set_speech_offsets(&self, offsets: Vec<f64>) {
+        if offsets.len() == 6 {
+            self.mix
+                .set_property("speech-offsets", gst::Array::new(offsets));
+        }
+    }
+
     /// set_torque: per motor with `ids`, else the motor control mode.
     pub fn set_torque(&self, on: bool, ids: Option<Vec<String>>) {
         if let Some(ids) = ids {

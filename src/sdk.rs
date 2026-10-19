@@ -11,10 +11,13 @@ use serde_json::{Value, json};
 use soup::prelude::*;
 
 use crate::motors::Motors;
+use crate::protocol::{Message, ServerMsg};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
     static CLIENTS: RefCell<Vec<soup::WebsocketConnection>> = const { RefCell::new(Vec::new()) };
+    // The SDK's records between start_recording and stop_recording.
+    static RECORDING: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
 }
 
 /// Sends `text` to every open client. Main loop only.
@@ -35,17 +38,25 @@ pub fn broadcast_from_thread(text: String) {
 }
 
 pub fn joint_positions(joints: &[f64]) -> String {
-    json!({
-        "type": "joint_positions",
-        "head_joint_positions": &joints[..7],
-        "antennas_joint_positions": &joints[7..9],
-    })
-    .to_string()
+    ServerMsg::JointPositions {
+        head_joint_positions: &joints[..7],
+        antennas_joint_positions: &joints[7..9],
+    }
+    .json()
 }
 
 pub fn head_pose(target: &[f64]) -> String {
-    let rows: Vec<&[f64]> = target[..16].chunks(4).collect();
-    json!({"type": "head_pose", "head_pose": rows}).to_string()
+    ServerMsg::HeadPose {
+        head_pose: target[..16].chunks(4).collect(),
+    }
+    .json()
+}
+
+fn now_iso() -> String {
+    glib::DateTime::now_local()
+        .and_then(|t| t.format_iso8601())
+        .map(|s| s.to_string())
+        .unwrap_or_default()
 }
 
 /// io.protocol.DaemonStatus; fields no client reads are constants.
@@ -75,32 +86,44 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> String {
     .to_string()
 }
 
-fn floats(v: &Value) -> Option<Vec<f64>> {
-    v.as_array()?.iter().map(Value::as_f64).collect()
-}
-
-/// Backend.process_command, for the commands this daemon knows so far.
-fn dispatch(motors: &Motors, cmd: &Value) {
-    match cmd["type"].as_str() {
-        Some("set_target") => motors.set_target(floats(&cmd["head"]), None, None),
-        Some("set_full_target") => motors.set_target(
-            floats(&cmd["head"]),
-            cmd["body_yaw"].as_f64(),
-            floats(&cmd["antennas"]),
-        ),
-        Some("set_body_yaw") => motors.set_target(None, cmd["body_yaw"].as_f64(), None),
-        Some("set_antennas") => motors.set_target(None, None, floats(&cmd["antennas"])),
-        Some("set_torque") => {
-            let ids = cmd["ids"].as_array().map(|ids| {
-                ids.iter()
-                    .filter_map(|i| i.as_str().map(str::to_owned))
-                    .collect()
-            });
-            motors.set_torque(cmd["on"].as_bool().unwrap_or(false), ids);
-        }
+/// Backend.process_command for /ws/sdk: replies are discarded there, so
+/// only side effects and broadcasts matter.
+fn dispatch(motors: &Motors, msg: Message) {
+    match msg {
+        Message::SetTarget { head } => motors.set_target(Some(head), None, None),
+        Message::SetFullTarget {
+            head,
+            antennas,
+            body_yaw,
+        } => motors.set_target(head, body_yaw, antennas),
+        Message::SetBodyYaw { body_yaw } => motors.set_target(None, Some(body_yaw), None),
+        Message::SetAntennas { antennas } => motors.set_target(None, None, Some(antennas)),
+        Message::SetTorque { on, ids } => motors.set_torque(on, ids),
+        Message::SetSpeechOffsets { offsets } => motors.set_speech_offsets(offsets),
         // reachyik always places the body yaw; the SDK asks for it on connect.
-        Some("set_automatic_body_yaw") if cmd["enabled"].as_bool() == Some(true) => (),
-        other => eprintln!("/ws/sdk: unsupported command {other:?}"),
+        Message::SetAutomaticBodyYaw { enabled: true } => (),
+        Message::StartRecording => RECORDING.set(Some(Vec::new())),
+        Message::AppendRecord { record } => RECORDING.with_borrow_mut(|r| {
+            if let Some(r) = r {
+                r.push(record);
+            }
+        }),
+        Message::StopRecording => {
+            let data = RECORDING.take().unwrap_or_default();
+            broadcast(&ServerMsg::RecordedData { data }.json());
+        }
+        // Moves come in phase 1: fail the task now rather than time the SDK out.
+        Message::Task { uuid, .. } => broadcast(
+            &ServerMsg::TaskProgress {
+                uuid: &uuid,
+                finished: true,
+                error: Some("goto is not implemented in this daemon yet"),
+                timestamp: now_iso(),
+            }
+            .json(),
+        ),
+        // Joint-space targets, Placo, media and tracking aren't there yet.
+        other => eprintln!("/ws/sdk: unsupported {other:?}"),
     }
 }
 
@@ -117,9 +140,9 @@ pub fn serve(port: u32, motors: Rc<Motors>, wireless: bool) -> soup::Server {
             if kind != 1 {
                 return;
             }
-            match serde_json::from_slice::<Value>(bytes) {
-                Ok(cmd) => dispatch(&motors, &cmd),
-                Err(e) => eprintln!("/ws/sdk: invalid JSON: {e}"),
+            match serde_json::from_slice::<Message>(bytes) {
+                Ok(msg) => dispatch(&motors, msg),
+                Err(e) => eprintln!("/ws/sdk: {e}: {}", String::from_utf8_lossy(bytes)),
             }
         });
     });

@@ -318,9 +318,14 @@ and sink costs nothing visible.
    responder on the pty master (ping/read/write/sync_read/sync_write, CRC16,
    position echoes goal, injectable error/silence): this doubles as the
    no-hardware "mockup sim".
-2. `src/protocol.rs`: port `io/protocol.py` minus the dead commands; extend
-   Pierre's `generate_fixtures.py` to the 53 live commands, `task`, the 9
-   server messages, `PoseFrame`, `StateSnapshot`; round-trip test.
+2. `src/protocol.rs`: the `/ws/sdk` contract only. The Python SDK sends 15
+   command types plus the goto task there; the other ~40 live commands are the
+   JS SDK's data-channel ones and come with phase 2. Fixtures are not written
+   by hand: `tests/compat/capture_sdk_commands.py` calls the real `ReachyMini`
+   methods with a recording socket and stores what goes on the wire; a unit
+   test parses every line. The other direction is checked live:
+   `slice.py` validates every server message with pydantic, since the SDK
+   silently drops invalid ones. Done 2026-10-19.
 3. `daemon`: GLib main loop + motor pipeline builder + control handle;
    `SoupServer` with `/ws/sdk` and broadcasts; `dispatch` for set_*target,
    get_state, motor modes, speech offsets, recording,

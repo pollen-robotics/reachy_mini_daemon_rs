@@ -1016,6 +1016,7 @@ dependencies = [
  "gstreamer",
  "gstreamer-app",
  "reachy-mini-gst",
+ "serde",
  "serde_json",
  "soup3",
 ]
