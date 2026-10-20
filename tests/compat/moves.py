@@ -1,6 +1,6 @@
 """The /api/move routes, checked against the Python daemon's models.
 
-wake_up, its stand-down when already up, set_target (REST and WebSocket),
+wake_up (twice: from standing it glides to its start first), set_target (REST and WebSocket),
 a recorded emotion from the HF cache, goto_sleep and its torque off, and
 the ws/updates events. The daemon needs the emotions dataset in its HF
 cache (HF_HUB_CACHE). Run with
@@ -84,8 +84,11 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
 
     move = MoveUUID.model_validate(call("/api/move/play/wake_up", "POST"))
     took = wait_done(updates, str(move.uuid))
-    assert took < 0.3, took
-    print(f"wake_up again: stood down in {took:.2f} s")
+    time.sleep(0.6)
+    # A move like any other: from standing, it glides to its first frame
+    # (the sleep pose, ~1.5 s) before its 2 s, instead of jumping there.
+    assert 3.0 < took < 4.2 and near(state().head_pose, np.eye(4)), took
+    print(f"wake_up from standing: glide down then up, {took:.2f} s")
 
     # FullBodyTarget, as a pose with defaults (radians) and as a matrix.
     assert call("/api/move/set_target", "POST", {"target_head_pose": {"yaw": 0.2}, "target_antennas": [0.3, -0.3]}) == {"status": "ok"}

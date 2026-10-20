@@ -1,26 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Moves: goto_target, wake_up and goto_sleep (daemon/backend/abstract.py)
-//! as chains of gotos the motor pipeline plays, recorded moves from the HF
-//! datasets (motion/recorded_move.py), and the /api/move routes
-//! (routers/move.py). One move at a time: a move asked for while one runs
-//! plays nothing and is over at once, as Python's _try_start_move.
+//! Moves: goto_target (daemon/backend/abstract.py) and recorded moves
+//! (motion/recorded_move.py) the motor pipeline plays, and the /api/move
+//! routes (routers/move.py). wake_up and goto_sleep are recorded moves like
+//! the emotions (moves/, from scripts/gen_rest_moves.py). One move at a
+//! time: a move asked for while one runs plays nothing and is over at once,
+//! as Python's _try_start_move.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gstreachymini::pose::{
-    IDENTITY, INIT_ANTENNAS, SLEEP_ANTENNAS, SLEEP_HEAD_POSE, create_head_pose, magic_distance,
-};
+use gstreachymini::pose::magic_distance;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use soup::prelude::*;
 use utoipa::{OpenApi, ToSchema};
 
 use crate::motors::{Leg, Motors};
-use crate::protocol::{GotoTask, MotorControlMode};
+use crate::protocol::GotoTask;
 use crate::rest::{AnyPose, HttpError, error, reply, route};
 
 #[derive(OpenApi)]
@@ -43,26 +42,28 @@ thread_local! {
     static TASKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
+// shortcut: shipped in the binary until they're in the emotions library.
+const WAKE_UP: &[u8] = include_bytes!("../moves/wake_up.json");
+const GOTO_SLEEP: &[u8] = include_bytes!("../moves/goto_sleep.json");
+
+/// Further than this (magic-mm) from a move's first frame, the head glides
+/// there first instead of jumping.
+const GLIDE_ABOVE: f64 = 20.0;
+
 /// Called once the move is over, with its error if it couldn't start.
 pub type Done = Box<dyn FnOnce(&Motors, Option<String>)>;
 
 pub enum Move<'a> {
     Goto(&'a GotoTask),
-    WakeUp,
-    GotoSleep,
-    /// A RecordedMove JSON, played as recorded (no goto to its start, as
-    /// the play/recorded-move-dataset route).
-    Recorded(PathBuf),
+    /// A RecordedMove JSON. `torque_off`: disable the motors once it has
+    /// played (goto_sleep).
+    Recorded {
+        json: glib::Bytes,
+        torque_off: bool,
+    },
 }
 
-/// What a move plays from where the head is: the legs, and whether the
-/// torque goes off at the end (goto_sleep). None: nothing to play.
-type Plan = Option<(Vec<Leg>, bool)>;
-
-// Backend.INIT_TARGET_ATOL and SLEEP_POSE_MAGIC_ATOL.
-const INIT_TARGET_ATOL: f64 = 1e-2;
-const SLEEP_POSE_MAGIC_ATOL: f64 = 10.0;
-
+/// One goto leg, min-jerk.
 fn leg(head: [f64; 16], body_yaw: f64, antennas: [f64; 2], duration: f64) -> Leg {
     Leg {
         head,
@@ -73,99 +74,60 @@ fn leg(head: [f64; 16], body_yaw: f64, antennas: [f64; 2], duration: f64) -> Leg
     }
 }
 
-/// The last leg's target, held for `seconds` (Python's asyncio.sleep
-/// between gotos).
-fn hold(legs: &mut Vec<Leg>, seconds: f64) {
-    let mut last = legs.last().unwrap().clone();
-    last.duration = seconds;
-    legs.push(last);
-}
-
-/// The measured state as a leg: where the first goto starts.
-fn here(start: &[f64]) -> Leg {
-    leg(
-        start[..16].try_into().unwrap(),
-        start[16],
-        [start[17], start[18]],
-        0.0,
-    )
-}
-
 /// ws_server's goto task: Backend.goto_target, a missing part kept. A
 /// duration <= 0 plays nothing (Python's loop never runs).
-fn goto(start: &[f64], g: &GotoTask) -> Result<Plan, String> {
+fn goto(start: &[f64], g: &GotoTask) -> Result<Option<Leg>, String> {
     if g.duration <= 0.0 {
         return Ok(None);
     }
-    let here = here(start);
     let head = match &g.head {
         Some(h) => h[..]
             .try_into()
             .map_err(|_| "head must be a 4x4 matrix (16 values)")?,
-        None => here.head,
+        None => start[..16].try_into().unwrap(),
     };
     let antennas = match &g.antennas {
         Some(a) => a[..].try_into().map_err(|_| "antennas must be 2 angles")?,
-        None => here.antennas,
+        None => [start[17], start[18]],
     };
-    let mut goto = leg(
-        head,
-        g.body_yaw.unwrap_or(here.body_yaw),
-        antennas,
-        g.duration,
-    );
+    let mut goto = leg(head, g.body_yaw.unwrap_or(start[16]), antennas, g.duration);
     goto.method = g.method.nick();
-    Ok(Some((vec![goto], false)))
+    Ok(Some(goto))
 }
 
-/// Backend.wake_up: stand up, then the roll nod. Stands down when the
-/// motors already hold the init pose.
-fn wake_up(motors: &Motors) -> Plan {
-    let close = |a: &[f64], b: &[f64]| {
-        a.iter()
-            .zip(b)
-            .all(|(a, b)| (a - b).abs() <= INIT_TARGET_ATOL)
-    };
-    if motors.mode() == MotorControlMode::Enabled
-        && motors.held_target().is_some_and(|(head, antennas)| {
-            close(&head, &IDENTITY) && close(&antennas, &INIT_ANTENNAS)
-        })
-    {
-        return None;
+/// The first frame of a RecordedMove JSON.
+#[derive(Deserialize)]
+struct Frame {
+    head: [[f64; 4]; 4],
+    antennas: Option<[f64; 2]>,
+    body_yaw: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct Recorded {
+    set_target_data: Vec<Frame>,
+}
+
+/// The glide to a recorded move's first frame, if the head is far from it
+/// (duration 0: 20 ms per magic-mm, wake_up's lift rule).
+fn glide(start: &[f64], json: &[u8]) -> Result<Option<Leg>, String> {
+    let rec: Recorded =
+        serde_json::from_slice(json).map_err(|e| format!("not a recorded move: {e}"))?;
+    let first = rec
+        .set_target_data
+        .first()
+        .ok_or("a recorded move without frames")?;
+    let head: [f64; 16] = first.head.concat().try_into().unwrap();
+    if magic_distance(start, &head) <= GLIDE_ABOVE {
+        return Ok(None);
     }
-    // Duration 0: 20 ms per magic-mm, the lift's own rule.
-    let mut legs = vec![leg(IDENTITY, 0.0, INIT_ANTENNAS, 0.0)];
-    hold(&mut legs, 0.1);
-    legs.push(leg(
-        create_head_pose(0.0, 0.0, 0.0, 20.0, 0.0, 0.0),
+    let antennas = first.antennas.unwrap_or([start[17], start[18]]);
+    Ok(Some(leg(
+        head,
+        first.body_yaw.unwrap_or(start[16]),
+        antennas,
         0.0,
-        INIT_ANTENNAS,
-        0.2,
-    ));
-    legs.push(leg(IDENTITY, 0.0, INIT_ANTENNAS, 0.2));
-    Some((legs, false))
-}
-
-/// Backend.goto_sleep: through init if far from it, down to the sleep pose,
-/// a pause, torque off. Already down: the pause alone.
-fn goto_sleep(motors: &Motors, start: &[f64]) -> Plan {
-    // _quiesce_aim_sources; tracking and wobbling don't exist here yet.
-    motors.set_speech_offsets(vec![0.0; 6]);
-    let mut legs = vec![here(start)];
-    let mut pause = 2.0;
-    if magic_distance(start, &SLEEP_HEAD_POSE) > SLEEP_POSE_MAGIC_ATOL {
-        if magic_distance(start, &IDENTITY) > 30.0 {
-            legs.push(leg(IDENTITY, 0.0, INIT_ANTENNAS, 1.0));
-            hold(&mut legs, 0.2);
-        }
-        legs.push(leg(SLEEP_HEAD_POSE, 0.0, SLEEP_ANTENNAS, 2.0));
-    } else {
-        pause += 3.0;
-    }
-    hold(&mut legs, pause);
-    // The first leg only marks where the head is.
-    legs.remove(0);
-    Some((legs, true))
+    )))
 }
 
 /// Plays `what`; `done` runs once it's over, at once if nothing plays.
@@ -177,28 +139,28 @@ pub fn play(motors: &Motors, what: Move, done: Done) {
     if start.len() < 19 {
         return done(motors, Some("no measured position yet".into()));
     }
-    let plan = match what {
-        Move::Goto(g) => goto(&start, g),
-        Move::WakeUp => Ok(wake_up(motors)),
-        Move::GotoSleep => Ok(goto_sleep(motors, &start)),
-        Move::Recorded(path) => {
-            return motors.play_recorded(&path, Box::new(move |m| done(m, None)));
-        }
+    let (legs, json, torque_off) = match what {
+        Move::Goto(g) => match goto(&start, g) {
+            Ok(Some(leg)) => (vec![leg], None, false),
+            Ok(None) => return done(motors, None),
+            Err(e) => return done(motors, Some(e)),
+        },
+        Move::Recorded { json, torque_off } => match glide(&start, &json) {
+            Ok(leg) => (leg.into_iter().collect(), Some(json), torque_off),
+            Err(e) => return done(motors, Some(e)),
+        },
     };
-    match plan {
-        Ok(Some((legs, torque_off))) => motors.play(
-            &start,
-            &legs,
-            Box::new(move |m| {
-                if torque_off {
-                    m.set_torque(false, None);
-                }
-                done(m, None)
-            }),
-        ),
-        Ok(None) => done(motors, None),
-        Err(e) => done(motors, Some(e)),
-    }
+    motors.play(
+        &start,
+        &legs,
+        json,
+        Box::new(move |m| {
+            if torque_off {
+                m.set_torque(false, None);
+            }
+            done(m, None)
+        }),
+    );
 }
 
 /// A dataset's moves by name, from the local HF cache: snapshot_download's
@@ -316,13 +278,29 @@ fn running() -> Vec<MoveUuid> {
 /// Request the robot to wake up.
 #[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
 fn play_wake_up(motors: &Motors) -> MoveUuid {
-    start_task(motors, Move::WakeUp)
+    let json = glib::Bytes::from_static(WAKE_UP);
+    start_task(
+        motors,
+        Move::Recorded {
+            json,
+            torque_off: false,
+        },
+    )
 }
 
-/// Request the robot to go to sleep.
+/// Request the robot to go to sleep: down, then the torque off.
 #[utoipa::path(post, path = "/api/move/play/goto_sleep", responses((status = 200, body = MoveUuid)))]
 fn play_goto_sleep(motors: &Motors) -> MoveUuid {
-    start_task(motors, Move::GotoSleep)
+    // _quiesce_aim_sources: offsets would push the head off the sleep pose.
+    motors.set_speech_offsets(vec![0.0; 6]);
+    let json = glib::Bytes::from_static(GOTO_SLEEP);
+    start_task(
+        motors,
+        Move::Recorded {
+            json,
+            torque_off: true,
+        },
+    )
 }
 
 /// List available recorded moves in a dataset.
@@ -359,7 +337,17 @@ fn play_recorded_move_dataset(
         return error(msg, 404, "dataset not found in the local cache");
     };
     match moves.get(move_name) {
-        Some(path) => reply(msg, 200, &start_task(motors, Move::Recorded(path.clone()))),
+        Some(path) => match std::fs::read(path) {
+            Ok(json) => {
+                let json = glib::Bytes::from_owned(json);
+                let what = Move::Recorded {
+                    json,
+                    torque_off: false,
+                };
+                reply(msg, 200, &start_task(motors, what))
+            }
+            Err(_) => error(msg, 500, "move file unreadable"),
+        },
         None => error(msg, 404, "move not found in the dataset"),
     }
 }

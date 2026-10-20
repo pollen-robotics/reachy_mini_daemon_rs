@@ -150,9 +150,11 @@ impl Motors {
     }
 
     /// Plays `legs` one after the other from `start` (head, body yaw,
-    /// antennas, 19 values); `on_end` runs on the main loop once the last
-    /// leg is done. The legs are reachygotos joined by concat.
-    pub fn play(&self, start: &[f64], legs: &[Leg], on_end: OnEnd) {
+    /// antennas, 19 values), then the recorded move `json` (RecordedMove
+    /// JSON) if any; `on_end` runs on the main loop once all is played.
+    /// Legs are reachygotos, the recorded move `giostreamsrc !
+    /// reachymoveparse ! reachyinterp`, joined by concat.
+    pub fn play(&self, start: &[f64], legs: &[Leg], json: Option<glib::Bytes>, on_end: OnEnd) {
         let array = |v: &[f64]| gst::Array::new(v.iter().copied());
         let bin = gst::Bin::with_name("move");
         let concat = make("concat", "legs");
@@ -172,20 +174,15 @@ impl Motors {
             goto.link(&concat).unwrap();
             (head, body_yaw, antennas) = (&leg.head, leg.body_yaw, &leg.antennas);
         }
+        if let Some(json) = json {
+            let src = make("giostreamsrc", "recorded");
+            src.set_property("stream", soup::gio::MemoryInputStream::from_bytes(&json));
+            let parse = make("reachymoveparse", "parse");
+            let interp = make("reachyinterp", "interp");
+            bin.add_many([&src, &parse, &interp]).unwrap();
+            gst::Element::link_many([&src, &parse, &interp, &concat]).unwrap();
+        }
         self.feed(bin, &concat, on_end);
-    }
-
-    /// Plays a recorded move (RecordedMove JSON) as recorded, resampled on
-    /// the mixer's grid.
-    pub fn play_recorded(&self, path: &std::path::Path, on_end: OnEnd) {
-        let bin = gst::Bin::with_name("move");
-        let file = make("filesrc", "file");
-        file.set_property("location", path);
-        let parse = make("reachymoveparse", "parse");
-        let interp = make("reachyinterp", "interp");
-        bin.add_many([&file, &parse, &interp]).unwrap();
-        gst::Element::link_many([&file, &parse, &interp]).unwrap();
-        self.feed(bin, &interp, on_end);
     }
 
     /// Links `bin`'s targets out of `last` to the mixer's move pad, paced on
@@ -214,16 +211,6 @@ impl Motors {
         let _ = bin.set_state(gst::State::Null);
         let _ = self.pipeline.remove(&bin);
         Some(on_end)
-    }
-
-    /// The target the mixer holds (head 16, antennas 2), if any.
-    pub fn held_target(&self) -> Option<(Vec<f64>, Vec<f64>)> {
-        let get = |name| -> Vec<f64> {
-            let array: gst::Array = self.mix.property(name);
-            array.iter().filter_map(|v| v.get().ok()).collect()
-        };
-        let head = get("head");
-        (head.len() == 16).then(|| (head, get("antennas")))
     }
 
     /// The 9 present joints (body yaw, stewart 1..6, antennas) and the

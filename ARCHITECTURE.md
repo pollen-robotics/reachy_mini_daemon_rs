@@ -368,18 +368,25 @@ finishes the task, a duration <= 0 plays nothing. `slice.py`: goto_target
 returns after 1.00 s for a 1 s move, a second one right after lasts its
 0.5 s.
 
-wake_up and goto_sleep are one move each: their gotos and pauses become
-legs (`reachygoto`s joined by `concat`, a pause = a leg that stays put),
-goto_sleep's torque off runs when the move ends. Python's stand-down rules
-kept (awake = motors on and init held; already down = the pause alone).
-`/api/move/{running,play/wake_up,play/goto_sleep,set_target}` and the
-`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`.
-
-Recorded moves: `filesrc ! reachymoveparse ! reachyinterp` in the same move
-bin, from the HF cache's snapshot layout (`refs/main` → `snapshots/<rev>`,
-`*.json` and `data/*.json`); `recorded-move-datasets/list` and
+Recorded moves: `giostreamsrc ! reachymoveparse ! reachyinterp` in the same
+move bin (the JSON is read into memory anyway, for its first frame), from
+the HF cache's snapshot layout (`refs/main` → `snapshots/<rev>`, `*.json`
+and `data/*.json`); `recorded-move-datasets/list` and
 `play/recorded-move-dataset`. Dataset names must be hub ids (they become a
-path). An emotion plays in its recorded length (inquiring1: 2.14 s). Still
+path). Every recorded move starting more than 20 magic-mm from the head
+glides to its first frame first (a `reachygoto` leg ahead of it in the
+`concat`, 20 ms per magic-mm): the libraries start 15 to 45 away from
+neutral, and Python played them with that jump.
+
+wake_up and goto_sleep are recorded moves like the others, no motion code of
+their own: `moves/wake_up.json` and `moves/goto_sleep.json`
+(`scripts/gen_rest_moves.py`, Python's gotos and pauses sampled at 20 ms),
+shipped in the binary until they join the emotions library. Their routes
+only add route actions: goto_sleep zeroes the speech offsets before and
+turns the torque off after. Python's stand-down is gone: wake_up from
+standing glides down to its start and stands up again (3.5 s).
+`/api/move/{running,play/wake_up,play/goto_sleep,set_target}` and the
+`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`. Still
 missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).
 
