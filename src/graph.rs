@@ -117,8 +117,10 @@ pub fn dot(pipeline: &gst::Pipeline) -> String {
     dot
 }
 
-/// Writes `daemon.dot` if GST_DEBUG_DUMP_DOT_DIR is set.
+/// Writes `motor.dot` (GStreamer's own) and `daemon.dot` if
+/// GST_DEBUG_DUMP_DOT_DIR is set.
 pub fn dump(pipeline: &gst::Pipeline) {
+    pipeline.debug_to_dot_file(gst::DebugGraphDetails::all(), "motor");
     if let Some(dir) = std::env::var_os("GST_DEBUG_DUMP_DOT_DIR") {
         let path = std::path::Path::new(&dir).join("daemon.dot");
         if let Err(e) = std::fs::write(&path, dot(pipeline)) {

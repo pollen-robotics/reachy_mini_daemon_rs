@@ -112,7 +112,6 @@ fn main() {
                     if c.src() == Some(pipeline.upcast_ref())
                         && c.current() == gst::State::Playing =>
                 {
-                    pipeline.debug_to_dot_file(gst::DebugGraphDetails::all(), "motor");
                     graph::dump(&pipeline);
                 }
                 _ => (),

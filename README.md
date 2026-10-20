@@ -39,9 +39,10 @@ the gio GNOME proxy module complains loudly without one.
 
 ## The whole graph
 
-With `GST_DEBUG_DUMP_DOT_DIR` set, the daemon writes `daemon.dot` there: the
-motor pipeline as GStreamer draws it, plus the API (routes, sockets, bus
-watch, mDNS) with arrows into the elements each part drives or reads. It is
+With `GST_DEBUG_DUMP_DOT_DIR` set, the daemon writes `motor.dot` there, the
+motor pipeline as GStreamer draws it, and `daemon.dot`, the same pipeline
+plus the API (routes, sockets, bus
+watch, mDNS) with arrows into the elements each part drives or reads. Both are
 rewritten at startup and when a move starts, so the move bin shows too.
 
 ```sh
