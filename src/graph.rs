@@ -78,12 +78,22 @@ pub fn dot(pipeline: &gst::Pipeline) -> String {
         edge("api_move", &n, "set_target", clip);
     }
     if let Some((n, c)) = anchor(pipeline, "mix", Some("move")) {
-        edge("api_ws_sdk", &n, "goto task (move bin)", String::new());
+        // Moves build the move bin; without one, show where it plugs in.
+        let (to, clip, how) = match anchor(pipeline, "move", Some("src")) {
+            Some((bin, bin_box)) => (bin, format!(", lhead={bin_box}"), "creates"),
+            None => (n.clone(), String::new(), "creates the move bin here"),
+        };
+        edge(
+            "api_ws_sdk",
+            &to,
+            &format!("goto task: {how}"),
+            clip.clone(),
+        );
         edge(
             "api_move",
-            &n,
-            "wake_up, goto_sleep, recorded (move bin)",
-            String::new(),
+            &to,
+            &format!("wake_up, goto_sleep, recorded: {how}"),
+            clip,
         );
         edge(
             &n,
