@@ -67,7 +67,9 @@ with ReachyMini(host=host, media_backend="no_media", connection_mode="network") 
     print(f"yaw after gliding to yaw=20: {left:.1f} deg")
 
     recorded = mini.stop_recording()
-    print(f"recorded {len(recorded)} set_target calls")
+    # The daemon records what it commanded, one record per 50 Hz tick.
+    assert all(len(r["head"]) == 4 and len(r["antennas"]) == 2 for r in recorded)
+    print(f"recorded {len(recorded)} commanded targets over {recorded[-1]['time'] - recorded[0]['time']:.1f} s")
     glide(mini, create_head_pose())
     center = yaw_deg(mini)
     print(f"yaw after gliding back: {center:.1f} deg")

@@ -86,9 +86,7 @@ pub enum Message {
     SetHeadTracking,
     StartRecording,
     StopRecording,
-    AppendRecord {
-        record: Value,
-    },
+    AppendRecord,
     /// TaskRequest: the SDK's goto_target. PlayMoveTaskRequest isn't sent
     /// by any SDK (Python's /ws/sdk only logs it), so it fails to parse.
     Task {

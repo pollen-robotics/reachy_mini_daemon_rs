@@ -14,6 +14,7 @@ mod mdns;
 mod motors;
 mod moves;
 mod protocol;
+mod record;
 mod rest;
 mod sdk;
 

@@ -386,8 +386,23 @@ only add route actions: goto_sleep zeroes the speech offsets before and
 turns the torque off after. Python's stand-down is gone: wake_up from
 standing glides down to its start and stands up again (3.5 s).
 `/api/move/{running,play/wake_up,play/goto_sleep,set_target}` and the
-`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`. Still
-missing: the download when a dataset isn't cached (a `SoupSession` against
+`ws/updates`, `ws/set_target` sockets: `tests/compat/moves.py`.
+
+Departures from Python, same API (2026-10-20):
+- A move asked for while one runs fails ("a move is already running") in
+  task_progress' `error` and ws/updates' `move_failed`; Python reported it
+  finished.
+- Targets dropped during a move: reachymix posts one bus warning per move
+  (REST set_target still answers `ignored`).
+- goto_sleep has no fixed 2 s pause: the torque goes off once the measured
+  head has settled (three 50 ms reads within 0.5 magic-mm), at most 2 s
+  after the move.
+- start/stop_recording record what the mixer commanded, one record per tick
+  (`tee ! valve ! appsink` in `record.rs`), in the SDK's record format; the
+  SDK's append_record copies are ignored.
+- The REST state reads the taps' `last-sample`; no copy of the measurement.
+
+Still missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).
 
 ### Phase 2: media + local WebRTC

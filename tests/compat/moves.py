@@ -55,10 +55,11 @@ def near(pose, expected: np.ndarray) -> bool:
     return angle < 8 and np.linalg.norm(m[:3, 3] - e[:3, 3]) < 0.01
 
 
-def wait_done(updates, uuid: str) -> float:
-    """Seconds until the move's terminal event; checks the event sequence."""
+def wait_done(updates, uuid: str, kinds: list[str] | None = None) -> float:
+    """Seconds until the move's terminal event; checks the event sequence.
+    `kinds`: its events already read off the socket."""
     t0 = time.time()
-    kinds = []
+    kinds = kinds or []
     while True:
         event = json.loads(updates.recv(timeout=10))
         if event["uuid"] != uuid:
@@ -128,12 +129,22 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
     time.sleep(0.5)
     ignored = call("/api/move/set_target", "POST", {"target_head_pose": {"yaw": 0.5}})
     assert ignored == {"status": "ignored", "reason": "move_running"}, ignored
-    took = wait_done(updates, str(move.uuid)) + 0.5
+    # A move while one runs fails, with a reason, instead of passing as done.
+    other = str(MoveUUID.model_validate(call("/api/move/play/wake_up", "POST")).uuid)
+    events, sleep_kinds = [], []
+    while len(events) < 2:
+        e = json.loads(updates.recv(timeout=5))
+        if e["uuid"] == other:
+            events.append((e["type"], e["details"]))
+        elif e["uuid"] == str(move.uuid):
+            sleep_kinds.append(e["type"])
+    assert events == [("move_started", ""), ("move_failed", "a move is already running")], events
+    took = wait_done(updates, str(move.uuid), sleep_kinds) + 0.5
     time.sleep(0.6)
     s = state()
     assert near(s.head_pose, SLEEP_HEAD_POSE), s.head_pose
     assert s.control_mode.value == "disabled", s.control_mode
-    print(f"goto_sleep: done in {took:.2f} s, head down, torque off; set_target ignored meanwhile")
+    print(f"goto_sleep: done in {took:.2f} s, head down, torque off once settled; set_target ignored and a second move refused meanwhile")
 
 spec = call("/openapi.json")
 assert {"/api/move/running", "/api/move/play/wake_up", "/api/move/play/goto_sleep", "/api/move/set_target"} <= set(spec["paths"])

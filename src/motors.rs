@@ -6,21 +6,25 @@
 //! reachyminisrc ─ tee ─┬─ appsink joints                 → joint_positions
 //!                      └─ reachyfk ─ tee ─┬─ appsink pose → head_pose
 //!                                         └─ reachymix.pose
-//! reachymix ─ reachyik ─ reachyminisink
+//! reachymix ─ tee ─┬─ reachyik ─ reachyminisink
+//!                   └─ valve ─ appsink record    → recorded_data (record.rs)
 //! ```
+//!
+//! The REST routes read the latest measurement from the taps' last sample.
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex};
+use std::rc::Rc;
 
 use gst::prelude::*;
 
 use crate::protocol::MotorControlMode;
+use crate::record::Recorder;
 
 /// Called from the source's streaming thread with each sample's values.
-type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
+pub type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
 
 /// What to do once a move has played.
-pub type OnEnd = Box<dyn FnOnce(&Motors)>;
+pub type OnEnd = Box<dyn FnOnce(&Rc<Motors>)>;
 
 /// One goto of a move, from where the previous one ended.
 #[derive(Clone)]
@@ -34,33 +38,41 @@ pub struct Leg {
     pub method: &'static str,
 }
 
-/// The latest measured state, for the REST routes.
-#[derive(Default)]
-struct Latest {
-    joints: Vec<f64>,
-    pose: Vec<f64>,
-}
-
 pub struct Motors {
     pub pipeline: gst::Pipeline,
+    pub recorder: Recorder,
     mix: gst::Element,
     sink: gst::Element,
-    latest: Arc<Mutex<Latest>>,
+    joints: gst::Element,
+    pose: gst::Element,
     /// The move feeding the mixer, and what to do when it ends.
     running: RefCell<Option<(gst::Bin, OnEnd)>>,
 }
 
-fn make(factory: &str, name: &str) -> gst::Element {
+pub fn make(factory: &str, name: &str) -> gst::Element {
     gst::ElementFactory::make(factory)
         .name(name)
         .build()
         .unwrap_or_else(|e| panic!("element {factory}: {e}"))
 }
 
-/// An appsink keeping only the newest sample, handing its values to `f`.
-/// It never prerolls: the tee feeding two taps from one thread would block
-/// in the first one waiting for the other, which never gets the buffer.
-fn tap(name: &str, f: OnSample) -> gst::Element {
+/// The f64 values a target or joints buffer carries.
+fn values(buffer: &gst::BufferRef) -> Vec<f64> {
+    let Ok(map) = buffer.map_readable() else {
+        return Vec::new();
+    };
+    map.as_chunks::<8>()
+        .0
+        .iter()
+        .map(|c| f64::from_le_bytes(*c))
+        .collect()
+}
+
+/// An appsink handing each sample's values to `f`, and keeping the last one
+/// (`last-sample`). It never prerolls: the tee feeding two taps from one
+/// thread would block in the first one waiting for the other, which never
+/// gets the buffer.
+pub fn tap(name: &str, f: OnSample) -> gst::Element {
     let sink = gst_app::AppSink::builder()
         .name(name)
         .sync(false)
@@ -71,38 +83,27 @@ fn tap(name: &str, f: OnSample) -> gst::Element {
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |s| {
                     let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
-                    let map = buffer.map_readable().map_err(|_| gst::FlowError::Error)?;
-                    let values: Vec<f64> = map
-                        .as_chunks::<8>()
-                        .0
-                        .iter()
-                        .map(|c| f64::from_le_bytes(*c))
-                        .collect();
-                    f(&values);
+                    f(&values(sample.buffer().ok_or(gst::FlowError::Error)?));
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
         )
         .build();
+    sink.set_property("enable-last-sample", true);
     sink.upcast()
+}
+
+/// The values of a tap's last sample; empty before the first one.
+fn last(tap: &gst::Element) -> Vec<f64> {
+    tap.property::<Option<gst::Sample>>("last-sample")
+        .and_then(|s| s.buffer().map(values))
+        .unwrap_or_default()
 }
 
 impl Motors {
     /// The pipeline on `port`, motors left as they are (torque off at boot,
     /// like the Python daemon without --wake-up-on-start).
     pub fn new(port: &str, on_joints: OnSample, on_pose: OnSample) -> Motors {
-        let latest = Arc::new(Mutex::new(Latest::default()));
-        let keep = latest.clone();
-        let on_joints: OnSample = Box::new(move |j| {
-            keep.lock().unwrap().joints = j.to_vec();
-            on_joints(j)
-        });
-        let keep = latest.clone();
-        let on_pose: OnSample = Box::new(move |p| {
-            keep.lock().unwrap().pose = p.to_vec();
-            on_pose(p)
-        });
         let positions = make("reachyminisrc", "positions");
         positions.set_property("serial-port", port);
         let joints_tee = make("tee", "joints_tee");
@@ -111,6 +112,7 @@ impl Motors {
         let pose_tee = make("tee", "pose_tee");
         let pose = tap("pose", on_pose);
         let mix = make("reachymix", "mix");
+        let commanded = make("tee", "commanded");
         let ik = make("reachyik", "ik");
         let sink = make("reachyminisink", "motors");
         sink.set_property("serial-port", port);
@@ -127,6 +129,7 @@ impl Motors {
                 &pose_tee,
                 &pose,
                 &mix,
+                &commanded,
                 &ik,
                 &sink,
             ])
@@ -134,17 +137,20 @@ impl Motors {
         gst::Element::link_many([&positions, &joints_tee, &joints]).unwrap();
         gst::Element::link_many([&joints_tee, &fk, &pose_tee, &pose]).unwrap();
         pose_tee.link_pads(None, &mix, Some("pose")).unwrap();
-        gst::Element::link_many([&mix, &ik, &sink]).unwrap();
+        gst::Element::link_many([&mix, &commanded, &ik, &sink]).unwrap();
+        let recorder = Recorder::new(&pipeline, &commanded);
         Motors {
             pipeline,
+            recorder,
             mix,
             sink,
-            latest,
+            joints,
+            pose,
             running: RefCell::default(),
         }
     }
 
-    /// A move runs: new ones are ignored, as Python's _try_start_move.
+    /// A move runs: new ones are refused.
     pub fn busy(&self) -> bool {
         self.running.borrow().is_some()
     }
@@ -217,8 +223,7 @@ impl Motors {
     /// measured target (head 4x4 row-major, body yaw, antennas); empty before
     /// the first read.
     pub fn measured(&self) -> (Vec<f64>, Vec<f64>) {
-        let l = self.latest.lock().unwrap();
-        (l.joints.clone(), l.pose.clone())
+        (last(&self.joints), last(&self.pose))
     }
 
     /// set_target / set_full_target: any subset of the three parts.

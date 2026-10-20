@@ -4,8 +4,8 @@
 //! (motion/recorded_move.py) the motor pipeline plays, and the /api/move
 //! routes (routers/move.py). wake_up and goto_sleep are recorded moves like
 //! the emotions (moves/, from scripts/gen_rest_moves.py). One move at a
-//! time: a move asked for while one runs plays nothing and is over at once,
-//! as Python's _try_start_move.
+//! time: a move asked for while one runs fails with an error (Python
+//! reported it as finished).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -51,12 +51,12 @@ const GOTO_SLEEP: &[u8] = include_bytes!("../moves/goto_sleep.json");
 const GLIDE_ABOVE: f64 = 20.0;
 
 /// Called once the move is over, with its error if it couldn't start.
-pub type Done = Box<dyn FnOnce(&Motors, Option<String>)>;
+pub type Done = Box<dyn FnOnce(&Rc<Motors>, Option<String>)>;
 
 pub enum Move<'a> {
     Goto(&'a GotoTask),
     /// A RecordedMove JSON. `torque_off`: disable the motors once it has
-    /// played (goto_sleep).
+    /// played and the head has settled (goto_sleep).
     Recorded {
         json: glib::Bytes,
         torque_off: bool,
@@ -130,10 +130,34 @@ fn glide(start: &[f64], json: &[u8]) -> Result<Option<Leg>, String> {
     )))
 }
 
+/// Runs `then` once the measured head has stopped (two reads 50 ms apart
+/// within 0.5 magic-mm, three times in a row), or after 2 s: the head trails
+/// its last target by ~0.3 s on hardware.
+fn when_settled(motors: &Rc<Motors>, then: impl FnOnce(&Rc<Motors>) + 'static) {
+    let (motors, mut then) = (motors.clone(), Some(then));
+    let (mut prev, mut still, mut polls) = (Vec::new(), 0, 0);
+    glib::timeout_add_local(std::time::Duration::from_millis(50), move || {
+        let (_, pose) = motors.measured();
+        still =
+            if prev.len() == pose.len() && !pose.is_empty() && magic_distance(&prev, &pose) < 0.5 {
+                still + 1
+            } else {
+                0
+            };
+        prev = pose;
+        polls += 1;
+        if still < 3 && polls < 40 {
+            return glib::ControlFlow::Continue;
+        }
+        (then.take().unwrap())(&motors);
+        glib::ControlFlow::Break
+    });
+}
+
 /// Plays `what`; `done` runs once it's over, at once if nothing plays.
-pub fn play(motors: &Motors, what: Move, done: Done) {
+pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     if motors.busy() {
-        return done(motors, None);
+        return done(motors, Some("a move is already running".into()));
     }
     let (_, start) = motors.measured();
     if start.len() < 19 {
@@ -155,10 +179,13 @@ pub fn play(motors: &Motors, what: Move, done: Done) {
         &legs,
         json,
         Box::new(move |m| {
-            if torque_off {
-                m.set_torque(false, None);
+            if !torque_off {
+                return done(m, None);
             }
-            done(m, None)
+            when_settled(m, move |m| {
+                m.set_torque(false, None);
+                done(m, None)
+            })
         }),
     );
 }
@@ -246,7 +273,7 @@ fn notify(kind: &str, uuid: &str, details: &str) {
 }
 
 /// create_move_task: a uuid now, move_started/completed/failed on ws/updates.
-fn start_task(motors: &Motors, what: Move) -> MoveUuid {
+fn start_task(motors: &Rc<Motors>, what: Move) -> MoveUuid {
     let uuid = glib::uuid_string_random().to_string();
     TASKS.with_borrow_mut(|t| t.push(uuid.clone()));
     notify("move_started", &uuid, "");
@@ -277,7 +304,7 @@ fn running() -> Vec<MoveUuid> {
 
 /// Request the robot to wake up.
 #[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
-fn play_wake_up(motors: &Motors) -> MoveUuid {
+fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
     let json = glib::Bytes::from_static(WAKE_UP);
     start_task(
         motors,
@@ -290,7 +317,7 @@ fn play_wake_up(motors: &Motors) -> MoveUuid {
 
 /// Request the robot to go to sleep: down, then the torque off.
 #[utoipa::path(post, path = "/api/move/play/goto_sleep", responses((status = 200, body = MoveUuid)))]
-fn play_goto_sleep(motors: &Motors) -> MoveUuid {
+fn play_goto_sleep(motors: &Rc<Motors>) -> MoveUuid {
     // _quiesce_aim_sources: offsets would push the head off the sleep pose.
     motors.set_speech_offsets(vec![0.0; 6]);
     let json = glib::Bytes::from_static(GOTO_SLEEP);
@@ -329,7 +356,7 @@ fn list_recorded_move_dataset(msg: &soup::ServerMessage, dataset_name: &str) {
 )]
 fn play_recorded_move_dataset(
     msg: &soup::ServerMessage,
-    motors: &Motors,
+    motors: &Rc<Motors>,
     dataset_name: &str,
     move_name: &str,
 ) {

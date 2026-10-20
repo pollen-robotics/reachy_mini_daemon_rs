@@ -52,13 +52,10 @@ pub fn dot(pipeline: &gst::Pipeline) -> String {
   }
   node [shape=box, style="filled,rounded", fillcolor="#e0ecff", fontname="sans"];
   daemon_bus [label="bus watch\n(main loop)"];
-  daemon_latest [label="latest measured state\n(Mutex)"];
   daemon_mdns [label="avahi-daemon (D-Bus)\n_reachy-mini._tcp"];
   api_status -> daemon_mdns [style=dashed, label="robot name"];
   daemon_bus -> api_ws_sdk [label="task_progress"];
   daemon_bus -> api_move [label="move_completed"];
-  daemon_latest -> api_state;
-  daemon_latest -> api_move [label="start of a goto"];
 "##,
     );
     // `clip` stops the arrow at an element's box: lhead=<box> or ltail=<box>.
@@ -119,8 +116,18 @@ pub fn dot(pipeline: &gst::Pipeline) -> String {
         if let Some((n, c)) = anchor(pipeline, tap, None) {
             let clip = format!(", ltail={c}");
             edge(&n, "api_ws_sdk", msg, clip.clone());
-            edge(&n, "daemon_latest", "", clip);
+            edge(&n, "api_state", "last-sample", clip.clone());
+            if tap == "pose" {
+                edge(&n, "api_move", "last-sample: where moves start", clip);
+            }
         }
+    }
+    if let Some((n, c)) = anchor(pipeline, "record_gate", None) {
+        let clip = format!(", lhead={c}");
+        edge("api_ws_sdk", &n, "start/stop_recording: drop", clip);
+    }
+    if let Some((n, c)) = anchor(pipeline, "record", None) {
+        edge(&n, "api_ws_sdk", "recorded_data", format!(", ltail={c}"));
     }
     let end = dot.rfind('}').expect("a DOT graph");
     dot.insert_str(end, &api);

@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use soup::prelude::*;
 
 use crate::motors::Motors;
@@ -17,8 +17,6 @@ use crate::protocol::{DaemonStatus, Message, RobotBackendStatus, ServerMsg};
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
     static CLIENTS: RefCell<Vec<soup::WebsocketConnection>> = const { RefCell::new(Vec::new()) };
-    // The SDK's records between start_recording and stop_recording.
-    static RECORDING: RefCell<Option<Vec<Value>>> = const { RefCell::new(None) };
 }
 
 /// Sends `text` to every open client. Main loop only.
@@ -108,7 +106,7 @@ pub fn task_finished(uuid: &str, error: Option<&str>) {
 
 /// Backend.process_command for /ws/sdk: replies are discarded there, so
 /// only side effects and broadcasts matter.
-fn dispatch(motors: &Motors, msg: Message) {
+fn dispatch(motors: &Rc<Motors>, msg: Message) {
     match msg {
         Message::SetTarget { head } => motors.set_target(Some(head), None, None),
         Message::SetFullTarget {
@@ -122,14 +120,11 @@ fn dispatch(motors: &Motors, msg: Message) {
         Message::SetSpeechOffsets { offsets } => motors.set_speech_offsets(offsets),
         // reachyik always places the body yaw; the SDK asks for it on connect.
         Message::SetAutomaticBodyYaw { enabled: true } => (),
-        Message::StartRecording => RECORDING.set(Some(Vec::new())),
-        Message::AppendRecord { record } => RECORDING.with_borrow_mut(|r| {
-            if let Some(r) = r {
-                r.push(record);
-            }
-        }),
+        Message::StartRecording => motors.recorder.start(),
+        // The daemon records what it commands (record.rs), not the SDK's copies.
+        Message::AppendRecord => (),
         Message::StopRecording => {
-            let data = RECORDING.take().unwrap_or_default();
+            let data = motors.recorder.stop();
             broadcast(&ServerMsg::RecordedData { data }.json());
         }
         Message::Task { uuid, req } => moves::play(
