@@ -8,7 +8,8 @@ runs the HTTP/WebSocket API, the WebRTC relay and the rest.
 Drop-in replacement for the Python daemon: same ports, routes and messages,
 so the Python and JS SDKs and the apps work unchanged.
 
-Status: design done, phase 0 in progress. `ARCHITECTURE.md` is the design doc
+Status: phase 0 (the Python SDK over /ws/sdk, REST, guard, mDNS) done,
+phase 1 (moves) mostly done. `ARCHITECTURE.md` is the design doc
 and the roadmap.
 
 ## Build
@@ -35,3 +36,15 @@ The workspace root is mounted read-only because the crate path-depends on
 `reachy_mini_rust_kinematics` and `reachy_mini_motor_controller`; this
 checkout is mounted writable on top for `Cargo.lock`. `HOME` is set because
 the gio GNOME proxy module complains loudly without one.
+
+## The whole graph
+
+With `GST_DEBUG_DUMP_DOT_DIR` set, the daemon writes `daemon.dot` there: the
+motor pipeline as GStreamer draws it, plus the API (routes, sockets, bus
+watch, mDNS) with arrows into the elements each part drives or reads. It is
+rewritten at startup and when a move starts, so the move bin shows too.
+
+```sh
+GST_DEBUG_DUMP_DOT_DIR=/tmp/dot reachy-mini-daemon --mock-bus
+dot -Tsvg /tmp/dot/daemon.dot -o daemon.svg
+```

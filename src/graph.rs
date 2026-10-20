@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The whole daemon in one diagram: GStreamer's DOT of the motor pipeline,
+//! plus the API around it, with arrows into the elements each part drives
+//! or reads. Written as `daemon.dot` next to GStreamer's own dumps, only
+//! when GST_DEBUG_DUMP_DOT_DIR is set.
+
+use gst::prelude::*;
+
+/// GStreamer's DOT id of an object: canonical name + address
+/// (gstdebugutils.c, debug_dump_make_object_name).
+fn id(o: &impl IsA<gst::Object>) -> String {
+    let name: String = o
+        .name()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    format!("node_{name}_{:p}", o.as_ptr())
+}
+
+/// A node inside the element's box (one of its pads) and the box itself,
+/// for an edge that stops at the box (`lhead`/`ltail`).
+fn anchor(pipeline: &gst::Pipeline, element: &str, pad: Option<&str>) -> Option<(String, String)> {
+    let e = pipeline.by_name(element)?;
+    let p = match pad {
+        Some(name) => e.static_pad(name)?,
+        None => e.pads().into_iter().next()?,
+    };
+    let node = format!("{}_{}", id(&e), id(&p));
+    let cluster = format!("cluster_{}", id(&e));
+    Some((node, cluster))
+}
+
+/// The pipeline's DOT with the API cluster and its edges added.
+pub fn dot(pipeline: &gst::Pipeline) -> String {
+    let mut dot = pipeline
+        .debug_to_dot_data(gst::DebugGraphDetails::all())
+        .to_string();
+    let mut api = String::from(
+        r##"
+  compound=true;
+  subgraph cluster_api {
+    label="SoupServer :8000, behind the guard (Host, Origin, CORS)";
+    style="filled,rounded"; fillcolor="#fff4e0"; color="#c08020";
+    node [shape=box, style="filled,rounded", fillcolor="#ffe8c0", fontname="sans"];
+    api_ws_sdk [label="/ws/sdk\n(Python SDK)"];
+    api_move [label="/api/move/*\nplay/wake_up, play/goto_sleep, recorded,\nset_target, ws/set_target, ws/updates"];
+    api_motors [label="/api/motors/*\nstatus, set_mode"];
+    api_state [label="/api/state/*\nfull, ws/full, imu, doa"];
+    api_status [label="/api/daemon/status\n+ 1 Hz daemon_status"];
+    api_docs [label="/openapi.json, /docs\n(from the Rust types)"];
+  }
+  node [shape=box, style="filled,rounded", fillcolor="#e0ecff", fontname="sans"];
+  daemon_bus [label="bus watch\n(main loop)"];
+  daemon_latest [label="latest measured state\n(Mutex)"];
+  daemon_mdns [label="avahi-daemon (D-Bus)\n_reachy-mini._tcp"];
+  api_status -> daemon_mdns [style=dashed, label="robot name"];
+  daemon_bus -> api_ws_sdk [label="task_progress"];
+  daemon_bus -> api_move [label="move_completed"];
+  daemon_latest -> api_state;
+  daemon_latest -> api_move [label="start of a goto"];
+"##,
+    );
+    // `clip` stops the arrow at an element's box: lhead=<box> or ltail=<box>.
+    let mut edge = |from: &str, to: &str, label: &str, clip: String| {
+        api.push_str(&format!(
+            "  {from} -> {to} [label=\"{label}\", color=\"#c08020\"{clip}];\n"
+        ));
+    };
+    if let Some((n, c)) = anchor(pipeline, "mix", None) {
+        let clip = format!(", lhead={c}");
+        edge(
+            "api_ws_sdk",
+            &n,
+            "set_target, speech offsets, pin",
+            clip.clone(),
+        );
+        edge("api_move", &n, "set_target", clip);
+    }
+    if let Some((n, c)) = anchor(pipeline, "mix", Some("move")) {
+        edge("api_ws_sdk", &n, "goto task (move bin)", String::new());
+        edge(
+            "api_move",
+            &n,
+            "wake_up, goto_sleep, recorded (move bin)",
+            String::new(),
+        );
+        edge(
+            &n,
+            "daemon_bus",
+            "reachymix-move-ended",
+            format!(", ltail={c}"),
+        );
+    }
+    if let Some((n, c)) = anchor(pipeline, "motors", None) {
+        let clip = format!(", lhead={c}");
+        edge(
+            "api_ws_sdk",
+            &n,
+            "set_torque: mode, set-torque-ids",
+            clip.clone(),
+        );
+        edge("api_motors", &n, "mode", clip);
+    }
+    for (tap, msg) in [
+        ("joints", "joint_positions 50 Hz"),
+        ("pose", "head_pose 50 Hz"),
+    ] {
+        if let Some((n, c)) = anchor(pipeline, tap, None) {
+            let clip = format!(", ltail={c}");
+            edge(&n, "api_ws_sdk", msg, clip.clone());
+            edge(&n, "daemon_latest", "", clip);
+        }
+    }
+    let end = dot.rfind('}').expect("a DOT graph");
+    dot.insert_str(end, &api);
+    dot
+}
+
+/// Writes `daemon.dot` if GST_DEBUG_DUMP_DOT_DIR is set.
+pub fn dump(pipeline: &gst::Pipeline) {
+    if let Some(dir) = std::env::var_os("GST_DEBUG_DUMP_DOT_DIR") {
+        let path = std::path::Path::new(&dir).join("daemon.dot");
+        if let Err(e) = std::fs::write(&path, dot(pipeline)) {
+            eprintln!("graph: {}: {e}", path.display());
+        }
+    }
+}

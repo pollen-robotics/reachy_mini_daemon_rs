@@ -201,6 +201,11 @@ impl Motors {
         src.link(&self.mix.static_pad("move").unwrap()).unwrap();
         bin.sync_state_with_parent().unwrap();
         *self.running.borrow_mut() = Some((bin, on_end));
+        // The diagram with the move bin, once its caps are negotiated.
+        let pipeline = self.pipeline.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            crate::graph::dump(&pipeline)
+        });
     }
 
     /// On reachymix-move-ended: drops the finished move, returns what to run.

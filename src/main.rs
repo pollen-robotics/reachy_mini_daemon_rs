@@ -8,6 +8,7 @@
 //! `--mock-bus` runs the motor pipeline on a simulated bus (gstreachymini's
 //! mockbus), for clients without a robot.
 
+mod graph;
 mod guard;
 mod mdns;
 mod motors;
@@ -112,6 +113,7 @@ fn main() {
                         && c.current() == gst::State::Playing =>
                 {
                     pipeline.debug_to_dot_file(gst::DebugGraphDetails::all(), "motor");
+                    graph::dump(&pipeline);
                 }
                 _ => (),
             }
