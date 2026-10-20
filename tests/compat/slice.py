@@ -93,11 +93,12 @@ with ReachyMini(host=host, media_backend="no_media", connection_mode="network") 
     mini.disable_motors()
 
 # Check the commanded 20 degree swing, not absolute angles: a real head
-# rests a few degrees off (calibration residual, body left at its rest yaw),
-# the same with the Python daemon (24.9 / 7.0 deg on a Wireless).
+# rests a few degrees off (calibration residual, body left at its rest yaw)
+# and falls short of the swing, the same with the Python daemon (on a
+# Wireless: 18.4 deg one day, 15.9 deg the next for both daemons).
 swing = left - center
 print(f"swing: {swing:.1f} deg")
-assert abs(swing - 20) < 3, swing
+assert abs(swing - 20) < 5, swing
 assert len(recorded) > 50, len(recorded)
 assert abs(right - center + 15) < 3, right
 assert 1.0 <= goto_s < 1.5, goto_s

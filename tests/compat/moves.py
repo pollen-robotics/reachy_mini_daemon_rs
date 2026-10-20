@@ -46,9 +46,13 @@ def state() -> FullState:
 
 
 def near(pose, expected: np.ndarray) -> bool:
-    """Measured vs commanded: FK of the read joints lands ~1 deg off."""
-    time.sleep(0.2)
-    return np.allclose(pose.m, expected.flatten(), atol=0.03)
+    """Measured vs commanded, once settled: a real head trails a fast leg by
+    ~0.3 s and rests a few degrees off (calibration residual, 5 deg of roll
+    at init on a Wireless); the mock's FK lands ~1 deg off."""
+    m, e = np.array(pose.m).reshape(4, 4), expected
+    cos = (np.trace(m[:3, :3] @ e[:3, :3].T) - 1) / 2
+    angle = np.degrees(np.arccos(np.clip(cos, -1, 1)))
+    return angle < 8 and np.linalg.norm(m[:3, 3] - e[:3, 3]) < 0.01
 
 
 def wait_done(updates, uuid: str) -> float:
@@ -71,6 +75,7 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
     move = MoveUUID.model_validate(call("/api/move/play/wake_up", "POST"))
     assert [MoveUUID.model_validate(m).uuid for m in call("/api/move/running")] == [move.uuid]
     took = wait_done(updates, str(move.uuid))
+    time.sleep(0.6)
     s = state()
     assert near(s.head_pose, np.eye(4)), s.head_pose
     assert np.allclose(s.antennas_position, [-0.1745, 0.1745], atol=1e-2), s.antennas_position
@@ -84,17 +89,20 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
 
     # FullBodyTarget, as a pose with defaults (radians) and as a matrix.
     assert call("/api/move/set_target", "POST", {"target_head_pose": {"yaw": 0.2}, "target_antennas": [0.3, -0.3]}) == {"status": "ok"}
-    time.sleep(0.3)
+    time.sleep(0.6)
     s = state()
-    yaw = np.arctan2(s.head_pose.m[4], s.head_pose.m[0])
-    assert abs(yaw - 0.2) < 1e-2 and np.allclose(s.antennas_position, [0.3, -0.3], atol=1e-2), (yaw, s)
+    yawed = np.eye(4)
+    yawed[:2, :2] = [[np.cos(0.2), -np.sin(0.2)], [np.sin(0.2), np.cos(0.2)]]
+    assert near(s.head_pose, yawed) and np.allclose(s.antennas_position, [0.3, -0.3], atol=1e-2), s
     assert call("/api/move/set_target", "POST", {"target_head_pose": {"m": np.eye(4).flatten().tolist()}}) == {"status": "ok"}
     with connect(f"ws://{host}:8000/api/move/ws/set_target") as ws:
         ws.send(json.dumps({"target_body_yaw": 0.1}))
         ws.send("not json")
         assert json.loads(ws.recv(timeout=2))["status"] == "error"
     time.sleep(0.3)
-    assert abs(state().body_yaw - 0.1) < 1e-2
+    # The real body motor creeps toward small targets (0.08 of 0.1 after
+    # 1 s, under the Python daemon too); the mock is exact.
+    assert abs(state().body_yaw - 0.1) < 0.05, state().body_yaw
     print("set_target: REST (xyzrpy, matrix) and WebSocket")
 
     # A recorded emotion from the HF cache, 2.14 s long.
@@ -118,6 +126,7 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
     ignored = call("/api/move/set_target", "POST", {"target_head_pose": {"yaw": 0.5}})
     assert ignored == {"status": "ignored", "reason": "move_running"}, ignored
     took = wait_done(updates, str(move.uuid)) + 0.5
+    time.sleep(0.6)
     s = state()
     assert near(s.head_pose, SLEEP_HEAD_POSE), s.head_pose
     assert s.control_mode.value == "disabled", s.control_mode

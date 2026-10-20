@@ -53,9 +53,12 @@ pub fn head_pose(target: &[f64]) -> String {
     .json()
 }
 
+/// Python's `datetime.now()`: local time, no offset. GLib's ISO 8601 writes
+/// an offset like `+01`, which pydantic rejects, and the SDK then drops the
+/// whole message.
 pub fn now_iso() -> String {
     glib::DateTime::now_local()
-        .and_then(|t| t.format_iso8601())
+        .and_then(|t| t.format("%Y-%m-%dT%H:%M:%S.%f"))
         .map(|s| s.to_string())
         .unwrap_or_default()
 }
@@ -157,4 +160,14 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn timestamps_have_no_offset() {
+        let t = super::now_iso();
+        assert_eq!(t.len(), "2026-10-19T16:15:53.875794".len(), "{t}");
+        assert!(!t.contains('+') && !t.ends_with('Z'), "{t}");
+    }
 }
