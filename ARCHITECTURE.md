@@ -478,6 +478,14 @@ remote SDKs go to WebRTC, which isn't there yet. `tests/compat/camera.py`:
 720x1280x3 frames at 10.3 fps through the shipped SDK. No `tee` yet: the
 WebRTC branch adds it. Missing: `/api/media/release` and `acquire` (an app
 that wants the camera itself gets a 404 and libcamera stays held).
+On the robot (2026-10-21): libcamera configures the imx708 at
+1280x720-YUYV/Rec709; `camera.py` run on the robot with its own SDK gets
+720p frames at 10.7 fps, and a grabbed frame shows the room with the right
+colours. With the camera streaming the daemon idles at 11.6% of a core:
+libcamera's own threads (CameraManager 3.4%, IPAProxyRPi 2.2%) plus 0.3%
+for the IPC branch, on top of the 4.3% motor loop. Compat scripts pass;
+one `slice.py` run timed out waiting 1.5 s for a /ws/sdk message, not
+reproduced in three reruns (Wi-Fi or a broadcast stall: open).
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
