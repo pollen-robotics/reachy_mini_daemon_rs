@@ -17,6 +17,7 @@ mod protocol;
 mod record;
 mod rest;
 mod sdk;
+mod speaker;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -76,8 +77,11 @@ fn main() {
         .as_ref()
         .map_or(a.serialport.clone(), |m| m.port.clone());
 
+    // The .asoundrc dmix device the Python daemon plays to; none on the mock.
+    let speaker = speaker::Speaker::new((!a.mock_bus).then_some("reachymini_audio_sink"));
     let motors = Rc::new(motors::Motors::new(
         &port,
+        speaker,
         Box::new(|j| sdk::broadcast_from_thread(sdk::joint_positions(j))),
         Box::new(|p| sdk::broadcast_from_thread(sdk::head_pose(p))),
     ));
@@ -114,6 +118,10 @@ fn main() {
                         && c.current() == gst::State::Playing =>
                 {
                     graph::dump(&pipeline);
+                    motors
+                        .speaker
+                        .pipeline
+                        .debug_to_dot_file(gst::DebugGraphDetails::all(), "speaker");
                 }
                 _ => (),
             }
@@ -165,6 +173,8 @@ fn main() {
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);
+    // gst::deinit waits for every pipeline: a playing speaker would hang it.
+    let _ = motors.speaker.pipeline.set_state(gst::State::Null);
     // As gst-launch does: tracers write their files when GStreamer goes down.
     // Nothing touches GStreamer after this; the process ends.
     unsafe { gst::deinit() };

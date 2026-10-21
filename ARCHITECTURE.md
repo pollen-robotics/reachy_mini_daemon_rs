@@ -402,6 +402,28 @@ Departures from Python, same API (2026-10-20):
   SDK's append_record copies are ignored.
 - The REST state reads the taps' `last-sample`; no copy of the measurement.
 
+Sounds (2026-10-21): one SPEAKER pipeline (`src/speaker.rs`),
+`audiomixer force-live ! F32 48 kHz ! equalizer-10bands ! audiodynamic !
+audioconvert ! audioresample ! alsasink device=reachymini_audio_sink`
+(Python's speaker EQ and limiter, gains from `daemon_config.json`), on the
+system clock like the motor pipeline. Each sound is a bin (`giostreamsrc !
+decodebin ! audioconvert ! audioresample`) on a mixer pad, placed by pad
+offset at a clock time and removed at its EOS. A recorded move's sound is
+its sidecar file (`recorded_move.SOUND_EXTENSIONS`, `.wav` first); move
+and sound get the same clock time (`clocksync ts-offset` on the motion,
+pad offset minus the speaker latency on the sound), 100 ms ahead, the
+sound after any glide. wake_up/goto_sleep ship `moves/*.ogg`, made from
+the SDK's assets by `scripts/gen_rest_moves.py` (wake_up's delayed to the
+nod, as Backend.wake_up plays it). The daemon sets the speaker to NULL
+before `gst::deinit`, which otherwise waits forever on it.
+Open: audio/motion sync on hardware is unverified. The daemon places
+every sound identically (99 ms ahead of the clock, mixer 112 ms behind),
+but a measurement with the robot's own mic (`arecord` on dsnoop,
+cross-correlated with the reference sound) gave bimodal, then random
+onsets, even with the motors off, so the measurement itself isn't
+trustworthy yet. Next: tap the speaker pipeline's output digitally to
+check the GStreamer side, then listen for the ALSA side.
+
 Still missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).
 

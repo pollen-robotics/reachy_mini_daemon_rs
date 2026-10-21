@@ -19,6 +19,7 @@ use gst::prelude::*;
 
 use crate::protocol::MotorControlMode;
 use crate::record::Recorder;
+use crate::speaker::Speaker;
 
 /// Called from the source's streaming thread with each sample's values.
 pub type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;
@@ -41,6 +42,7 @@ pub struct Leg {
 pub struct Motors {
     pub pipeline: gst::Pipeline,
     pub recorder: Recorder,
+    pub speaker: Speaker,
     mix: gst::Element,
     sink: gst::Element,
     joints: gst::Element,
@@ -103,7 +105,7 @@ fn last(tap: &gst::Element) -> Vec<f64> {
 impl Motors {
     /// The pipeline on `port`, motors left as they are (torque off at boot,
     /// like the Python daemon without --wake-up-on-start).
-    pub fn new(port: &str, on_joints: OnSample, on_pose: OnSample) -> Motors {
+    pub fn new(port: &str, speaker: Speaker, on_joints: OnSample, on_pose: OnSample) -> Motors {
         let positions = make("reachyminisrc", "positions");
         positions.set_property("serial-port", port);
         let joints_tee = make("tee", "joints_tee");
@@ -142,6 +144,7 @@ impl Motors {
         Motors {
             pipeline,
             recorder,
+            speaker,
             mix,
             sink,
             joints,
@@ -157,10 +160,18 @@ impl Motors {
 
     /// Plays `legs` one after the other from `start` (head, body yaw,
     /// antennas, 19 values), then the recorded move `json` (RecordedMove
-    /// JSON) if any; `on_end` runs on the main loop once all is played.
+    /// JSON) if any; `on_end` runs on the main loop once all is played. The
+    /// first leg starts at clock time `at`, else as soon as it arrives.
     /// Legs are reachygotos, the recorded move `giostreamsrc !
     /// reachymoveparse ! reachyinterp`, joined by concat.
-    pub fn play(&self, start: &[f64], legs: &[Leg], json: Option<glib::Bytes>, on_end: OnEnd) {
+    pub fn play(
+        &self,
+        start: &[f64],
+        legs: &[Leg],
+        json: Option<glib::Bytes>,
+        at: Option<gst::ClockTime>,
+        on_end: OnEnd,
+    ) {
         let array = |v: &[f64]| gst::Array::new(v.iter().copied());
         let bin = gst::Bin::with_name("move");
         let concat = make("concat", "legs");
@@ -188,14 +199,22 @@ impl Motors {
             bin.add_many([&src, &parse, &interp]).unwrap();
             gst::Element::link_many([&src, &parse, &interp, &concat]).unwrap();
         }
-        self.feed(bin, &concat, on_end);
+        self.feed(bin, &concat, at, on_end);
     }
 
     /// Links `bin`'s targets out of `last` to the mixer's move pad, paced on
-    /// the clock from the first buffer (move timestamps start at 0).
-    fn feed(&self, bin: gst::Bin, last: &gst::Element, on_end: OnEnd) {
+    /// the clock from clock time `at`, else from the first buffer (move
+    /// timestamps start at 0).
+    fn feed(&self, bin: gst::Bin, last: &gst::Element, at: Option<gst::ClockTime>, on_end: OnEnd) {
         let sync = make("clocksync", "pace");
-        sync.set_property("sync-to-first", true);
+        match at {
+            // The first buffer's running time is 0: release it at `at`.
+            Some(at) => {
+                let base = self.pipeline.base_time().unwrap_or_default();
+                sync.set_property("ts-offset", at.saturating_sub(base).nseconds() as i64);
+            }
+            None => sync.set_property("sync-to-first", true),
+        }
         bin.add(&sync).unwrap();
         last.link(&sync).unwrap();
         let src = gst::GhostPad::with_target(&sync.static_pad("src").unwrap()).unwrap();
@@ -205,9 +224,10 @@ impl Motors {
         bin.sync_state_with_parent().unwrap();
         *self.running.borrow_mut() = Some((bin, on_end));
         // The diagram with the move bin, once its caps are negotiated.
-        let pipeline = self.pipeline.clone();
+        let (pipeline, speaker) = (self.pipeline.clone(), self.speaker.pipeline.clone());
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-            crate::graph::dump(&pipeline)
+            crate::graph::dump(&pipeline);
+            speaker.debug_to_dot_file(gst::DebugGraphDetails::all(), "speaker");
         });
     }
 

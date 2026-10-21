@@ -44,7 +44,17 @@ thread_local! {
 
 // shortcut: shipped in the binary until they're in the emotions library.
 const WAKE_UP: &[u8] = include_bytes!("../moves/wake_up.json");
+const WAKE_UP_SOUND: &[u8] = include_bytes!("../moves/wake_up.ogg");
 const GOTO_SLEEP: &[u8] = include_bytes!("../moves/goto_sleep.json");
+const GOTO_SLEEP_SOUND: &[u8] = include_bytes!("../moves/goto_sleep.ogg");
+
+/// recorded_move.SOUND_EXTENSIONS: a move's sound is the file beside it with
+/// the same name, the first of these found.
+const SOUND_EXTENSIONS: [&str; 8] = ["wav", "mp3", "ogg", "oga", "opus", "flac", "m4a", "aac"];
+
+/// How far ahead a move with a sound is scheduled: time to build the move
+/// and decode the sound's start before both are due.
+const START_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 
 /// Further than this (magic-mm) from a move's first frame, the head glides
 /// there first instead of jumping.
@@ -55,10 +65,12 @@ pub type Done = Box<dyn FnOnce(&Rc<Motors>, Option<String>)>;
 
 pub enum Move<'a> {
     Goto(&'a GotoTask),
-    /// A RecordedMove JSON. `torque_off`: disable the motors once it has
-    /// played and the head has settled (goto_sleep).
+    /// A RecordedMove JSON and its sound, heard from its first frame.
+    /// `torque_off`: disable the motors once it has played and the head has
+    /// settled (goto_sleep).
     Recorded {
         json: glib::Bytes,
+        sound: Option<glib::Bytes>,
         torque_off: bool,
     },
 }
@@ -108,8 +120,8 @@ struct Recorded {
     set_target_data: Vec<Frame>,
 }
 
-/// The glide to a recorded move's first frame, if the head is far from it
-/// (duration 0: 20 ms per magic-mm, wake_up's lift rule).
+/// The glide to a recorded move's first frame, if the head is far from it:
+/// 20 ms per magic-mm, wake_up's lift rule.
 fn glide(start: &[f64], json: &[u8]) -> Result<Option<Leg>, String> {
     let rec: Recorded =
         serde_json::from_slice(json).map_err(|e| format!("not a recorded move: {e}"))?;
@@ -118,7 +130,8 @@ fn glide(start: &[f64], json: &[u8]) -> Result<Option<Leg>, String> {
         .first()
         .ok_or("a recorded move without frames")?;
     let head: [f64; 16] = first.head.concat().try_into().unwrap();
-    if magic_distance(start, &head) <= GLIDE_ABOVE {
+    let distance = magic_distance(start, &head);
+    if distance <= GLIDE_ABOVE {
         return Ok(None);
     }
     let antennas = first.antennas.unwrap_or([start[17], start[18]]);
@@ -126,7 +139,7 @@ fn glide(start: &[f64], json: &[u8]) -> Result<Option<Leg>, String> {
         head,
         first.body_yaw.unwrap_or(start[16]),
         antennas,
-        0.0,
+        distance * 0.020,
     )))
 }
 
@@ -163,21 +176,38 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     if start.len() < 19 {
         return done(motors, Some("no measured position yet".into()));
     }
-    let (legs, json, torque_off) = match what {
+    let (legs, json, sound, torque_off) = match what {
         Move::Goto(g) => match goto(&start, g) {
-            Ok(Some(leg)) => (vec![leg], None, false),
+            Ok(Some(leg)) => (vec![leg], None, None, false),
             Ok(None) => return done(motors, None),
             Err(e) => return done(motors, Some(e)),
         },
-        Move::Recorded { json, torque_off } => match glide(&start, &json) {
-            Ok(leg) => (leg.into_iter().collect(), Some(json), torque_off),
+        Move::Recorded {
+            json,
+            sound,
+            torque_off,
+        } => match glide(&start, &json) {
+            Ok(leg) => (leg.into_iter().collect(), Some(json), sound, torque_off),
             Err(e) => return done(motors, Some(e)),
         },
     };
+    // A sound starts with the recorded part, after the glide: both are placed
+    // at a clock time far enough ahead to be ready by then.
+    let at = sound.map(|sound| {
+        let speaker = &motors.speaker;
+        let at = speaker.now() + speaker.latency() + START_MARGIN;
+        let glide: f64 = legs.iter().map(|l| l.duration).sum();
+        speaker.play(
+            sound,
+            at + gst::ClockTime::from_nseconds((glide * 1e9) as u64),
+        );
+        at
+    });
     motors.play(
         &start,
         &legs,
         json,
+        at,
         Box::new(move |m| {
             if !torque_off {
                 return done(m, None);
@@ -305,14 +335,12 @@ fn running() -> Vec<MoveUuid> {
 /// Request the robot to wake up.
 #[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
 fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
-    let json = glib::Bytes::from_static(WAKE_UP);
-    start_task(
-        motors,
-        Move::Recorded {
-            json,
-            torque_off: false,
-        },
-    )
+    let what = Move::Recorded {
+        json: glib::Bytes::from_static(WAKE_UP),
+        sound: Some(glib::Bytes::from_static(WAKE_UP_SOUND)),
+        torque_off: false,
+    };
+    start_task(motors, what)
 }
 
 /// Request the robot to go to sleep: down, then the torque off.
@@ -320,14 +348,12 @@ fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
 fn play_goto_sleep(motors: &Rc<Motors>) -> MoveUuid {
     // _quiesce_aim_sources: offsets would push the head off the sleep pose.
     motors.set_speech_offsets(vec![0.0; 6]);
-    let json = glib::Bytes::from_static(GOTO_SLEEP);
-    start_task(
-        motors,
-        Move::Recorded {
-            json,
-            torque_off: true,
-        },
-    )
+    let what = Move::Recorded {
+        json: glib::Bytes::from_static(GOTO_SLEEP),
+        sound: Some(glib::Bytes::from_static(GOTO_SLEEP_SOUND)),
+        torque_off: true,
+    };
+    start_task(motors, what)
 }
 
 /// List available recorded moves in a dataset.
@@ -366,9 +392,12 @@ fn play_recorded_move_dataset(
     match moves.get(move_name) {
         Some(path) => match std::fs::read(path) {
             Ok(json) => {
-                let json = glib::Bytes::from_owned(json);
+                let sound = SOUND_EXTENSIONS
+                    .iter()
+                    .find_map(|ext| std::fs::read(path.with_extension(ext)).ok());
                 let what = Move::Recorded {
-                    json,
+                    json: glib::Bytes::from_owned(json),
+                    sound: sound.map(glib::Bytes::from_owned),
                     torque_off: false,
                 };
                 reply(msg, 200, &start_task(motors, what))
