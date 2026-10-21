@@ -91,6 +91,9 @@ fn main() {
     let camera = camera::Camera::start(a.mock_bus)
         .inspect_err(|e| eprintln!("camera: not started: {e}"))
         .ok();
+    if let Some(c) = &camera {
+        graph::add("camera", &c.pipeline);
+    }
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.

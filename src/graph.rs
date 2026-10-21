@@ -5,7 +5,19 @@
 //! elements each part drives or reads. Written as `daemon.dot` next to
 //! GStreamer's own dumps, only when GST_DEBUG_DUMP_DOT_DIR is set.
 
+use std::cell::RefCell;
+
 use gst::prelude::*;
+
+thread_local! {
+    // Long-lived pipelines besides the motor one (the camera), by name.
+    static OTHERS: RefCell<Vec<(&'static str, gst::Pipeline)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Draws `pipeline` too, as `<name>.dot` and a box in `daemon.dot`.
+pub fn add(name: &'static str, pipeline: &gst::Pipeline) {
+    OTHERS.with_borrow_mut(|o| o.push((name, pipeline.clone())));
+}
 
 /// GStreamer's DOT id of an object: canonical name + address
 /// (gstdebugutils.c, debug_dump_make_object_name).
@@ -146,6 +158,35 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
 
     // Sounds: one short pipeline each, into ALSA's dmix.
     let mut nodes = String::new();
+    for (name, other) in OTHERS.with_borrow(|o| o.clone()) {
+        nodes.push_str(&cluster(
+            &other,
+            name,
+            &format!("{name} pipeline (system clock)"),
+        ));
+    }
+    if let Some((n, c)) = OTHERS
+        .with_borrow(|o| {
+            o.iter()
+                .find(|(name, _)| *name == "camera")
+                .map(|(_, p)| p.clone())
+        })
+        .and_then(|camera| anchor(&camera, "ipc", None))
+    {
+        nodes.push_str("  cam_socket [label=\"/tmp/reachymini_camera_socket\\napps on the robot: SDK LOCAL backend, face tracking\", fillcolor=\"#e0f0e0\"];\n");
+        edge(
+            &n,
+            "cam_socket",
+            "raw YUY2 frames, 10 fps",
+            format!(", ltail={c}"),
+        );
+        edge(
+            "api_status",
+            "cam_socket",
+            "no_media=false while it streams",
+            String::new(),
+        );
+    }
     nodes.push_str(
         "  snd_dmix [label=\"ALSA dmix: reachymini_audio_sink\\nmixes every sound and other processes\", fillcolor=\"#e0f0e0\"];\n",
     );
@@ -177,6 +218,9 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
 /// playing) and `daemon.dot` if GST_DEBUG_DUMP_DOT_DIR is set.
 pub fn dump(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) {
     pipeline.debug_to_dot_file(gst::DebugGraphDetails::all(), "motor");
+    for (name, other) in OTHERS.with_borrow(|o| o.clone()) {
+        other.debug_to_dot_file(gst::DebugGraphDetails::all(), name);
+    }
     for sound in sounds {
         sound.debug_to_dot_file(gst::DebugGraphDetails::all(), "sound");
     }
