@@ -402,30 +402,43 @@ Departures from Python, same API (2026-10-20):
   SDK's append_record copies are ignored.
 - The REST state reads the taps' `last-sample`; no copy of the measurement.
 
-Sounds (2026-10-21): one SPEAKER pipeline (`src/speaker.rs`),
-`audiomixer force-live ! F32 48 kHz ! equalizer-10bands ! audiodynamic !
-audioconvert ! audioresample ! alsasink device=reachymini_audio_sink`
-(Python's speaker EQ and limiter, gains from `daemon_config.json`), on the
-system clock like the motor pipeline. Each sound is a bin (`giostreamsrc !
-decodebin ! audioconvert ! audioresample`) on a mixer pad, placed by pad
-offset at a clock time and removed at its EOS. A recorded move's sound is
-its sidecar file (`recorded_move.SOUND_EXTENSIONS`, `.wav` first); move
-and sound get the same clock time (`clocksync ts-offset` on the motion,
-pad offset minus the speaker latency on the sound), 100 ms ahead, the
-sound after any glide. wake_up/goto_sleep ship `moves/*.ogg`, made from
-the SDK's assets by `scripts/gen_rest_moves.py` (wake_up's delayed to the
-nod, as Backend.wake_up plays it). The daemon sets the speaker to NULL
-before `gst::deinit`, which otherwise waits forever on it.
-The GStreamer side is tested (`speaker::tests`): on the fakesink, a sound
-with a silent lead and one starting at once with the moves' 100 ms margin
-both reach the sink within 20 ms of their placed time (0.0 ms on the
-laptop), ended sounds give their mixer pad back, and a sound that can't
-decode is dropped on its error.
-Open on hardware: (1) run that test on the CM4 (`cargo test --no-run` in
-the cross image, copy the test binary) to check the margin covers decode
-start there; (2) the ALSA side, by ear: a mic measurement (`arecord` on
-dsnoop, cross-correlated) proved unreliable, random even with the motors
-off. Not measured either: the idle CPU of the always-on speaker.
+Sounds (2026-10-21): one short pipeline per sound (`src/speaker.rs`),
+`giostreamsrc ! decodebin ! audioconvert ! F32 ! equalizer-10bands !
+audiodynamic ! audioconvert ! audioresample ! alsasink
+device=reachymini_audio_sink`, into the robot's dmix device (`~/.asoundrc`),
+which mixes concurrent sounds with each other and with other processes, as
+the Python daemon's playbin per sound did. EQ and limiter are Python's
+speaker correction, gains from `daemon_config.json`. Nothing runs between
+sounds. A sound pipeline is not live and runs on the system clock with its
+base time set to the clock time it must be heard at (start time disabled),
+so its first sample renders then; the move's `clocksync` gets the same
+time as `ts-offset`, 100 ms ahead (`START_MARGIN`), the sound after any
+glide. A recorded move's sound is its sidecar file
+(`recorded_move.SOUND_EXTENSIONS`, `.wav` first); wake_up/goto_sleep ship
+`moves/*.ogg`, made from the SDK's assets by `scripts/gen_rest_moves.py`
+(wake_up's delayed to the nod, as Backend.wake_up plays it). A sound
+pipeline is dropped at its EOS or error; the daemon stops the ones still
+playing before `gst::deinit`, which otherwise waits forever on them.
+`speaker::tests` checks on the fakesink that a sound with a silent lead
+and one starting at once land on their placed time (0.0 ms, laptop) and
+that ended and undecodable sounds are dropped.
+
+Previous design, kept to go back to (commit `b325526`): one always-on
+SPEAKER pipeline, `audiomixer force-live ! F32 48 kHz ! EQ ! limiter !
+alsasink`, each sound a bin on a mixer request pad placed by pad offset
+(clock time minus base time minus the pipeline latency), removed at EOS or
+error. It put every sound through one EQ and gives a single place to tap
+all outgoing audio (a wobbler, a loopback test). Left because dmix already
+mixes (we mixed twice) and it cost 4.5% of a core idle on the CM4
+(`mixer:src` 3.8%, ALSA ring buffer 0.7%, measured 2026-10-21; the motor
+loop is 3.5%), plus pad bookkeeping. On the CM4 its placement test passed
+too (0.0 ms, 3/3).
+
+Open on hardware: the dmix design is not tried on the robot yet: device
+open time per sound against the 100 ms margin (run `speaker::tests` there:
+`cargo test --release --no-run` in the cross image, copy the test binary),
+then by ear. A mic measurement (`arecord` on dsnoop, cross-correlated)
+proved unreliable, random even with the motors off.
 
 Still missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).

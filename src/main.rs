@@ -118,10 +118,6 @@ fn main() {
                         && c.current() == gst::State::Playing =>
                 {
                     graph::dump(&pipeline);
-                    motors
-                        .speaker
-                        .pipeline
-                        .debug_to_dot_file(gst::DebugGraphDetails::all(), "speaker");
                 }
                 _ => (),
             }
@@ -173,8 +169,8 @@ fn main() {
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);
-    // gst::deinit waits for every pipeline: a playing speaker would hang it.
-    let _ = motors.speaker.pipeline.set_state(gst::State::Null);
+    // gst::deinit waits for every pipeline: a playing sound would hang it.
+    motors.speaker.stop();
     // As gst-launch does: tracers write their files when GStreamer goes down.
     // Nothing touches GStreamer after this; the process ends.
     unsafe { gst::deinit() };

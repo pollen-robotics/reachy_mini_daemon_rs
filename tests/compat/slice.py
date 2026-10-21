@@ -6,7 +6,7 @@ Connect, enable the motors, glide the head up and 20 degrees left with a
 to the sleep pose (set_target works again after a move), release.
 Run with reachy_mini's venv:
 
-    <reachy_mini>/.venv/bin/python -I tests/compat/slice.py [host]
+    <reachy_mini>/.venv/bin/python -I tests/compat/slice.py [host[:port]]
 
 host defaults to localhost (a daemon started with --mock-bus).
 """
@@ -26,7 +26,9 @@ from reachy_mini.utils import create_head_pose
 from reachy_mini.utils.interpolation import linear_pose_interpolation
 from reachy_mini.utils.rotation import Rotation as R
 
-host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
+# host or host:port, default localhost:8000.
+host, _, port = (sys.argv[1] if len(sys.argv) > 1 else "localhost").partition(":")
+port = int(port or 8000)
 
 
 def yaw_deg(mini: ReachyMini) -> float:
@@ -46,7 +48,7 @@ def glide(mini: ReachyMini, target: np.ndarray, seconds: float = 2.0) -> None:
 
 
 # The SDK drops messages that don't validate: check them strictly first.
-with connect(f"ws://{host}:8000/ws/sdk") as ws:
+with connect(f"ws://{host}:{port}/ws/sdk") as ws:
     seen: dict[str, int] = {}
     t0 = time.time()
     while time.time() - t0 < 1.5:
@@ -56,7 +58,7 @@ with connect(f"ws://{host}:8000/ws/sdk") as ws:
 print(f"server messages in 1.5 s, all valid: {seen}")
 assert {"joint_positions", "head_pose", "daemon_status"} <= set(seen), seen
 
-with ReachyMini(host=host, media_backend="no_media", connection_mode="network") as mini:
+with ReachyMini(host=host, port=port, media_backend="no_media", connection_mode="network") as mini:
     status = mini.client.get_status()
     print(f"connected: {status.state.value}, motors {status.backend_status.motor_control_mode.value}")
 

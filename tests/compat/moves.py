@@ -6,7 +6,7 @@ the ws/updates events. The daemon needs the emotions dataset in its HF
 cache (HF_HUB_CACHE). Run with
 reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 
-    <reachy_mini>/.venv/bin/python -I tests/compat/moves.py [host]
+    <reachy_mini>/.venv/bin/python -I tests/compat/moves.py [host[:port]]
 """
 
 import json
@@ -22,8 +22,10 @@ from reachy_mini.daemon.app.models import FullState
 from reachy_mini.daemon.app.routers.move import MoveUUID
 from reachy_mini.reachy_mini import SLEEP_HEAD_POSE
 
-host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
-base = f"http://{host}:8000"
+# host or host:port, default localhost:8000.
+host, _, port = (sys.argv[1] if len(sys.argv) > 1 else "localhost").partition(":")
+port = int(port or 8000)
+base = f"http://{host}:{port}"
 
 
 def call(path: str, method: str = "GET", body: object = None) -> object:
@@ -70,7 +72,7 @@ def wait_done(updates, uuid: str, kinds: list[str] | None = None) -> float:
             return time.time() - t0
 
 
-with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
+with connect(f"ws://{host}:{port}/api/move/ws/updates") as updates:
     call("/api/motors/set_mode/enabled", "POST")
 
     move = MoveUUID.model_validate(call("/api/move/play/wake_up", "POST"))
@@ -99,7 +101,7 @@ with connect(f"ws://{host}:8000/api/move/ws/updates") as updates:
     yawed[:2, :2] = [[np.cos(0.2), -np.sin(0.2)], [np.sin(0.2), np.cos(0.2)]]
     assert near(s.head_pose, yawed) and np.allclose(s.antennas_position, [0.3, -0.3], atol=1e-2), s
     assert call("/api/move/set_target", "POST", {"target_head_pose": {"m": np.eye(4).flatten().tolist()}}) == {"status": "ok"}
-    with connect(f"ws://{host}:8000/api/move/ws/set_target") as ws:
+    with connect(f"ws://{host}:{port}/api/move/ws/set_target") as ws:
         ws.send(json.dumps({"target_body_yaw": 0.1}))
         ws.send("not json")
         assert json.loads(ws.recv(timeout=2))["status"] == "error"

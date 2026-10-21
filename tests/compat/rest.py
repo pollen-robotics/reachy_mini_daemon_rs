@@ -2,7 +2,7 @@
 
 Run with reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 
-    <reachy_mini>/.venv/bin/python -I tests/compat/rest.py [host]
+    <reachy_mini>/.venv/bin/python -I tests/compat/rest.py [host[:port]]
 """
 
 import json
@@ -20,8 +20,10 @@ from reachy_mini.daemon.app.models import FullState
 from reachy_mini.daemon.app.routers.motors import MotorStatus
 from reachy_mini.io.protocol import DaemonStatus
 
-host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
-base = f"http://{host}:8000"
+# host or host:port, default localhost:8000.
+host, _, port = (sys.argv[1] if len(sys.argv) > 1 else "localhost").partition(":")
+port = int(port or 8000)
+base = f"http://{host}:{port}"
 
 
 def call(path: str, method: str = "GET", headers: dict | None = None) -> tuple[int, object]:
@@ -36,7 +38,7 @@ def call(path: str, method: str = "GET", headers: dict | None = None) -> tuple[i
 
 def raw_status(request: str) -> int:
     """Status code of a hand-written request (for duplicate headers)."""
-    with socket.create_connection((host, 8000), timeout=5) as s:
+    with socket.create_connection((host, port), timeout=5) as s:
         s.sendall(request.encode())
         return int(s.recv(4096).split(b" ")[1])
 
@@ -60,7 +62,7 @@ assert call("/api/motors/set_mode/gravity_compensation", "POST")[0] == 400
 assert call("/api/motors/set_mode/whatever", "POST")[0] == 422
 assert call("/api/motors/status", "POST")[0] == 405
 
-with connect(f"ws://{host}:8000/api/state/ws/full?frequency=20&with_head_joints=true") as ws:
+with connect(f"ws://{host}:{port}/api/state/ws/full?frequency=20&with_head_joints=true") as ws:
     frames = [FullState.model_validate_json(ws.recv(timeout=2)) for _ in range(10)]
 assert all(f.head_joints for f in frames)
 print(f"/api/state/ws/full: {len(frames)} valid frames")
@@ -70,14 +72,14 @@ assert call("/api/daemon/status", headers={"Host": "rebind.evil.example.com:8000
 assert call("/api/motors/set_mode/disabled", "POST", {"Origin": "https://evil.example.com"}) == (403, {"detail": "Cross-origin request rejected"})
 assert call("/api/motors/set_mode/disabled", "POST", {"Origin": "tauri://localhost"})[0] == 200
 assert call("/api/daemon/status", headers={"Origin": "https://evil.example.com"})[0] == 200  # reads pass
-assert raw_status(f"GET /api/daemon/status HTTP/1.1\r\nHost: {host}:8000\r\nHost: evil.example.com\r\n\r\n") == 400
-assert raw_status(f"POST /api/motors/set_mode/disabled HTTP/1.1\r\nHost: {host}:8000\r\nOrigin: http://localhost\r\nOrigin: https://evil.example.com\r\nContent-Length: 0\r\n\r\n") == 400
+assert raw_status(f"GET /api/daemon/status HTTP/1.1\r\nHost: {host}:{port}\r\nHost: evil.example.com\r\n\r\n") == 400
+assert raw_status(f"POST /api/motors/set_mode/disabled HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://localhost\r\nOrigin: https://evil.example.com\r\nContent-Length: 0\r\n\r\n") == 400
 try:
-    with connect(f"ws://{host}:8000/ws/sdk", origin="https://evil.example.com"):
+    with connect(f"ws://{host}:{port}/ws/sdk", origin="https://evil.example.com"):
         raise AssertionError("cross-site WebSocket accepted")
 except Exception as e:  # handshake refused
     assert "cross-site" not in str(e), e
-with connect(f"ws://{host}:8000/ws/sdk", origin="http://localhost:3000") as ws:
+with connect(f"ws://{host}:{port}/ws/sdk", origin="http://localhost:3000") as ws:
     ws.recv(timeout=2)
 req = urllib.request.Request(base + "/api/daemon/status", headers={"Origin": "http://localhost:5173"})
 with urllib.request.urlopen(req, timeout=5) as r:
