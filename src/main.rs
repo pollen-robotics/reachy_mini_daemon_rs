@@ -117,7 +117,7 @@ fn main() {
                     if c.src() == Some(pipeline.upcast_ref())
                         && c.current() == gst::State::Playing =>
                 {
-                    graph::dump(&pipeline);
+                    graph::dump(&pipeline, &[]);
                 }
                 _ => (),
             }

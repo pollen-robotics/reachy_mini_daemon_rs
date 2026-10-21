@@ -224,9 +224,9 @@ impl Motors {
         bin.sync_state_with_parent().unwrap();
         *self.running.borrow_mut() = Some((bin, on_end));
         // The diagram with the move bin, once its caps are negotiated.
-        let pipeline = self.pipeline.clone();
+        let (pipeline, sounds) = (self.pipeline.clone(), self.speaker.sounds());
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
-            crate::graph::dump(&pipeline);
+            crate::graph::dump(&pipeline, &sounds());
         });
     }
 

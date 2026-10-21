@@ -154,6 +154,12 @@ impl Speaker {
         pipeline
     }
 
+    /// The sounds playing, readable later (for the diagram).
+    pub fn sounds(&self) -> impl Fn() -> Vec<gst::Pipeline> + 'static {
+        let playing = self.playing.clone();
+        move || playing.borrow().iter().map(|(p, _)| p.clone()).collect()
+    }
+
     /// Stops every sound (at exit: gst::deinit waits on running pipelines).
     pub fn stop(&self) {
         for (pipeline, _) in self.playing.take() {

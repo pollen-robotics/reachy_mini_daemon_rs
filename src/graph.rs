@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The whole daemon in one diagram: GStreamer's DOT of the motor pipeline,
-//! plus the API around it, with arrows into the elements each part drives
-//! or reads. Written as `daemon.dot` next to GStreamer's own dumps, only
-//! when GST_DEBUG_DUMP_DOT_DIR is set.
+//! The whole daemon in one diagram: GStreamer's DOT of the motor pipeline
+//! and of the sounds playing, plus the API around them, with arrows into the
+//! elements each part drives or reads. Written as `daemon.dot` next to
+//! GStreamer's own dumps, only when GST_DEBUG_DUMP_DOT_DIR is set.
 
 use gst::prelude::*;
 
@@ -31,8 +31,22 @@ fn anchor(pipeline: &gst::Pipeline, element: &str, pad: Option<&str>) -> Option<
     Some((node, cluster))
 }
 
-/// The pipeline's DOT with the API cluster and its edges added.
-pub fn dot(pipeline: &gst::Pipeline) -> String {
+/// A pipeline's DOT body, as a box inside another graph.
+fn cluster(pipeline: &gst::Pipeline, name: &str, label: &str) -> String {
+    let dot = pipeline
+        .debug_to_dot_data(gst::DebugGraphDetails::all())
+        .to_string();
+    let (start, end) = (dot.find('{').unwrap() + 1, dot.rfind('}').unwrap());
+    // The label after the body, which sets its own.
+    format!(
+        "  subgraph cluster_{name} {{\n{}\n    label=\"{label}\"; style=\"rounded,dashed\"; color=\"#2060c0\";\n  }}\n",
+        &dot[start..end]
+    )
+}
+
+/// The motor pipeline's DOT with the sounds playing, the API cluster and
+/// its edges added.
+pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
     let mut dot = pipeline
         .debug_to_dot_data(gst::DebugGraphDetails::all())
         .to_string();
@@ -129,18 +143,46 @@ pub fn dot(pipeline: &gst::Pipeline) -> String {
     if let Some((n, c)) = anchor(pipeline, "record", None) {
         edge(&n, "api_ws_sdk", "recorded_data", format!(", ltail={c}"));
     }
+
+    // Sounds: one short pipeline each, into ALSA's dmix.
+    let mut nodes = String::new();
+    nodes.push_str(
+        "  snd_dmix [label=\"ALSA dmix: reachymini_audio_sink\\nmixes every sound and other processes\", fillcolor=\"#e0f0e0\"];\n",
+    );
+    let sync = "a recorded move's sidecar sound:\\nbase time = the move clocksync's ts-offset";
+    if sounds.is_empty() {
+        nodes.push_str("  snd_none [label=\"sound pipelines\\n(one per sound, while it plays)\", style=\"rounded,dashed\"];\n");
+        edge("api_move", "snd_none", sync, String::new());
+        edge("snd_none", "snd_dmix", "", String::new());
+    }
+    for (i, sound) in sounds.iter().enumerate() {
+        nodes.push_str(&cluster(
+            sound,
+            &format!("sound{i}"),
+            "a sound (one pipeline each, system clock)",
+        ));
+        if let Some((n, c)) = anchor(sound, "src", None) {
+            edge("api_move", &n, sync, format!(", lhead={c}"));
+        }
+        if let Some((n, c)) = anchor(sound, "speaker", None) {
+            edge(&n, "snd_dmix", "", format!(", ltail={c}"));
+        }
+    }
     let end = dot.rfind('}').expect("a DOT graph");
-    dot.insert_str(end, &api);
+    dot.insert_str(end, &(nodes + &api));
     dot
 }
 
-/// Writes `motor.dot` (GStreamer's own) and `daemon.dot` if
-/// GST_DEBUG_DUMP_DOT_DIR is set.
-pub fn dump(pipeline: &gst::Pipeline) {
+/// Writes `motor.dot` and `sound.dot` (GStreamer's own, the last sound
+/// playing) and `daemon.dot` if GST_DEBUG_DUMP_DOT_DIR is set.
+pub fn dump(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) {
     pipeline.debug_to_dot_file(gst::DebugGraphDetails::all(), "motor");
+    for sound in sounds {
+        sound.debug_to_dot_file(gst::DebugGraphDetails::all(), "sound");
+    }
     if let Some(dir) = std::env::var_os("GST_DEBUG_DUMP_DOT_DIR") {
         let path = std::path::Path::new(&dir).join("daemon.dot");
-        if let Err(e) = std::fs::write(&path, dot(pipeline)) {
+        if let Err(e) = std::fs::write(&path, dot(pipeline, sounds)) {
             eprintln!("graph: {}: {e}", path.display());
         }
     }
