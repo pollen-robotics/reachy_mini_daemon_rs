@@ -122,6 +122,8 @@ impl Motors {
         sink.set_property_from_str("mode", "disabled");
 
         let pipeline = gst::Pipeline::with_name("motor");
+        // Every pipeline runs on the system clock: one timeline (ARCHITECTURE.md).
+        pipeline.use_clock(Some(&gst::SystemClock::obtain()));
         pipeline
             .add_many([
                 &positions,

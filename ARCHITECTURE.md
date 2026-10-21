@@ -402,6 +402,15 @@ Departures from Python, same API (2026-10-20):
   SDK's append_record copies are ignored.
 - The REST state reads the taps' `last-sample`; no copy of the measurement.
 
+One timeline (2026-10-21): every pipeline runs on GStreamer's system
+clock (monotonic), set explicitly with `use_clock`, never left to clock
+selection (an element providing a clock, an audio sink say, would switch
+a pipeline to its own). Base times differ per pipeline; anything that
+must line up across pipelines (a move and its sound today; camera, mic,
+IMU and motor data later) is placed or stamped in absolute clock time,
+running time + the pipeline's base time, so it can be collected and
+compared on that one timeline.
+
 Sounds (2026-10-21): one short pipeline per sound (`src/speaker.rs`),
 `giostreamsrc ! decodebin ! audioconvert ! F32 ! equalizer-10bands !
 audiodynamic ! audioconvert ! audioresample ! alsasink
