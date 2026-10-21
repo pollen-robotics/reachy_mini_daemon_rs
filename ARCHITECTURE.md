@@ -440,7 +440,8 @@ through the real speaker: a sound reaches PLAYING in 65-80 ms when the
 device is cold, ~33 ms after, and lands within 0.1 ms of its placed time;
 `START_MARGIN` went from 100 to 150 ms for headroom. Daemon idle CPU
 dropped from 8.73% to 4.70% of a core (the motor read loop is 4.0% of
-it). Compat scripts pass. Sync by ear: pending. A mic measurement
+it). Compat scripts pass. Sync by ear: good enough (wake_up/goto_sleep and
+emotions after a glide). A mic measurement
 (`arecord` on dsnoop, cross-correlated) proved unreliable, random even
 with the motors off.
 
