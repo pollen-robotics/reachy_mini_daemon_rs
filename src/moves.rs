@@ -53,8 +53,10 @@ const GOTO_SLEEP_SOUND: &[u8] = include_bytes!("../moves/goto_sleep.ogg");
 const SOUND_EXTENSIONS: [&str; 8] = ["wav", "mp3", "ogg", "oga", "opus", "flac", "m4a", "aac"];
 
 /// How far ahead a move with a sound is scheduled: time to build the move
-/// and decode the sound's start before both are due.
-const START_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(100);
+/// and decode the sound's start before both are due (speaker.rs's test
+/// checks nothing is cut). If the main loop runs late past it, the motion
+/// starts late while the sound is clipped to stay on time.
+pub const START_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(100);
 
 /// Further than this (magic-mm) from a move's first frame, the head glides
 /// there first instead of jumping.

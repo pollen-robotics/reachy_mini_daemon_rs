@@ -416,13 +416,16 @@ sound after any glide. wake_up/goto_sleep ship `moves/*.ogg`, made from
 the SDK's assets by `scripts/gen_rest_moves.py` (wake_up's delayed to the
 nod, as Backend.wake_up plays it). The daemon sets the speaker to NULL
 before `gst::deinit`, which otherwise waits forever on it.
-Open: audio/motion sync on hardware is unverified. The daemon places
-every sound identically (99 ms ahead of the clock, mixer 112 ms behind),
-but a measurement with the robot's own mic (`arecord` on dsnoop,
-cross-correlated with the reference sound) gave bimodal, then random
-onsets, even with the motors off, so the measurement itself isn't
-trustworthy yet. Next: tap the speaker pipeline's output digitally to
-check the GStreamer side, then listen for the ALSA side.
+The GStreamer side is tested (`speaker::tests`): on the fakesink, a sound
+with a silent lead and one starting at once with the moves' 100 ms margin
+both reach the sink within 20 ms of their placed time (0.0 ms on the
+laptop), ended sounds give their mixer pad back, and a sound that can't
+decode is dropped on its error.
+Open on hardware: (1) run that test on the CM4 (`cargo test --no-run` in
+the cross image, copy the test binary) to check the margin covers decode
+start there; (2) the ALSA side, by ear: a mic measurement (`arecord` on
+dsnoop, cross-correlated) proved unreliable, random even with the motors
+off. Not measured either: the idle CPU of the always-on speaker.
 
 Still missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).
