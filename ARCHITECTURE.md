@@ -485,7 +485,9 @@ colours. With the camera streaming the daemon idles at 11.6% of a core:
 libcamera's own threads (CameraManager 3.4%, IPAProxyRPi 2.2%) plus 0.3%
 for the IPC branch, on top of the 4.3% motor loop. Compat scripts pass;
 one `slice.py` run timed out waiting 1.5 s for a /ws/sdk message, not
-reproduced in three reruns (Wi-Fi or a broadcast stall: open).
+reproduced. Two listeners for 2 min, camera on: on the robot (localhost)
+the largest gap between joint_positions is 23 ms, over Wi-Fi 131 ms, both
+receiving all 6000: the daemon broadcasts steadily, the jitter is Wi-Fi's.
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
