@@ -46,7 +46,6 @@ thread_local! {
 const WAKE_UP: &[u8] = include_bytes!("../moves/wake_up.json");
 const WAKE_UP_SOUND: &[u8] = include_bytes!("../moves/wake_up.ogg");
 const GOTO_SLEEP: &[u8] = include_bytes!("../moves/goto_sleep.json");
-const GOTO_SLEEP_SOUND: &[u8] = include_bytes!("../moves/goto_sleep.ogg");
 
 /// recorded_move.SOUND_EXTENSIONS: a move's sound is the file beside it with
 /// the same name, the first of these found.
@@ -353,7 +352,8 @@ fn play_goto_sleep(motors: &Rc<Motors>) -> MoveUuid {
     motors.set_speech_offsets(vec![0.0; 6]);
     let what = Move::Recorded {
         json: glib::Bytes::from_static(GOTO_SLEEP),
-        sound: Some(glib::Bytes::from_static(GOTO_SLEEP_SOUND)),
+        // Backend.goto_sleep plays the asset as the head starts down.
+        sound: crate::sounds::asset("go_sleep.wav"),
         torque_off: true,
     };
     start_task(motors, what)

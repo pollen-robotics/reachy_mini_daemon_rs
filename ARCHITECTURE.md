@@ -494,6 +494,19 @@ IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 bridge + `tracking-aim/weight`, `set_head_tracking`/`get_tracked_face`;
 `automatic-body-yaw` on `reachyik`.
 
+Sound routes (2026-10-21, `src/sounds.rs`): `play_sound` resolves `file`
+as routers/media.py does (an upload's name, a path on the robot, an asset
+name) and plays it through the speaker 150 ms ahead, stopping what plays;
+`stop_sound` stops every sound; `sounds`, `sounds/upload`,
+`sounds/{filename}` handle `/tmp/reachy_mini_sounds` (extension
+allow-list, plain names only, content probed by decoding to audio with
+GStreamer before the file gets its name; the reply waits for the probe
+without blocking the loop); `status`. The SDK's six sound assets ship in
+the binary as Ogg (172 KB, `sounds/`), under the names apps use
+(`wake_up.wav`). Departures: an unknown sound is a 404 (Python answered
+ok); play_sound reads only regular files up to 25 MiB (not /dev/zero).
+Every request body is capped at 25 MiB in the guard. `tests/compat/sounds.py`.
+
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +

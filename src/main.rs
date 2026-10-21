@@ -18,6 +18,7 @@ mod protocol;
 mod record;
 mod rest;
 mod sdk;
+mod sounds;
 mod speaker;
 
 use std::rc::Rc;
@@ -144,6 +145,7 @@ fn main() {
     sdk::register(&server, motors.clone(), wireless);
     rest::register(&server, motors.clone(), wireless);
     moves::register(&server, motors.clone());
+    sounds::register(&server, motors.clone());
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));

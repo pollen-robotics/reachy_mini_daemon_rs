@@ -8,12 +8,12 @@ turns the torque off once the head has settled). Sampled every 20 ms like
 the HF libraries.
 
 Each move's sound, as a dataset's sidecar file, starts with its first frame:
-the script writes moves/<name>.wav from the SDK's assets, wake_up's delayed
-to the nod as Backend.wake_up plays it. Run with reachy_mini's venv, then
+the script writes moves/wake_up.wav from the SDK's asset, delayed to the nod
+as Backend.wake_up plays it (goto_sleep's is the go_sleep.wav asset as is). Run with reachy_mini's venv, then
 encode the sounds to Ogg Vorbis with the daemon image:
 
     <reachy_mini>/.venv/bin/python -I scripts/gen_rest_moves.py
-    for m in wake_up goto_sleep; do docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD/moves:/m \
+    for m in wake_up; do docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v $PWD/moves:/m \
       reachy-mini-daemon:native gst-launch-1.0 -q filesrc location=/m/$m.wav ! wavparse \
       ! audioconvert ! vorbisenc quality=0.6 ! oggmux ! filesink location=/m/$m.ogg; done
     rm moves/*.wav
@@ -113,8 +113,6 @@ def sound(asset: str, name: str, delay: float) -> None:
 
 # Backend.wake_up: the sound at the nod, after the lift and its 0.1 s pause.
 sound("wake_up.wav", "wake_up", lift + 0.1)
-# Backend.goto_sleep: the sound as the head starts down.
-sound("go_sleep.wav", "goto_sleep", 0.0)
 
 # The Python player must accept both, with the expected ends. SLEEP_HEAD_POSE
 # is not quite a rotation (det 1.0005): the players orthonormalise it.
