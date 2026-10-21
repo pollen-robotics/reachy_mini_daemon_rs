@@ -8,6 +8,7 @@
 //! `--mock-bus` runs the motor pipeline on a simulated bus (gstreachymini's
 //! mockbus), for clients without a robot.
 
+mod camera;
 mod graph;
 mod guard;
 mod mdns;
@@ -86,6 +87,10 @@ fn main() {
         Box::new(|p| sdk::broadcast_from_thread(sdk::head_pose(p))),
     ));
     let main_loop = glib::MainLoop::new(None, false);
+    // No camera only costs media: the motors and the API run without it.
+    let camera = camera::Camera::start(a.mock_bus)
+        .inspect_err(|e| eprintln!("camera: not started: {e}"))
+        .ok();
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.
@@ -169,8 +174,9 @@ fn main() {
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);
-    // gst::deinit waits for every pipeline: a playing sound would hang it.
+    // gst::deinit waits for every pipeline: a playing one would hang it.
     motors.speaker.stop();
+    drop(camera);
     // As gst-launch does: tracers write their files when GStreamer goes down.
     // Nothing touches GStreamer after this; the process ends.
     unsafe { gst::deinit() };

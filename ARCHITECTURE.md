@@ -464,6 +464,20 @@ live `/api/media/*` routes (acquire, release, play_sound, stop_sound,
 clear_incoming_audio, sounds). Compat: `test_webrtc_loopback.py` pointed at
 :8443; Python SDK WebRTC backend from a laptop; on-robot app over IPC.
 
+
+Status 2026-10-21: the camera for local apps (`src/camera.rs`), media_server's
+IPC branch: `libcamerasrc ! YUY2 1280x720 30 fps bt709 ! queue ! videorate
+drop-only max-rate=10 ! unixfdsink socket-path=/tmp/reachymini_camera_socket`
+on the system clock, stale socket removed first. libcamera's dmabufs are fd
+memory, so no `identity drop-allocation` + `videoconvert` trick is needed on
+the robot; on `--mock-bus` a `videotestsrc` ball goes through a
+`videoconvert`, which gets unixfdsink's shm allocator. While it streams,
+`daemon_status` says `no_media: false`, `camera_specs_name: "wireless"`, and
+the SDK on the robot (`localhost_only` + the socket) takes its LOCAL backend;
+remote SDKs go to WebRTC, which isn't there yet. `tests/compat/camera.py`:
+720x1280x3 frames at 10.3 fps through the shipped SDK. No `tee` yet: the
+WebRTC branch adds it. Missing: `/api/media/release` and `acquire` (an app
+that wants the camera itself gets a 404 and libcamera stays held).
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
