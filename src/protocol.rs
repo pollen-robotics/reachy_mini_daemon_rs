@@ -50,6 +50,8 @@ pub struct DaemonStatus {
     pub backend_status: RobotBackendStatus,
     pub error: Option<String>,
     pub version: String,
+    /// The robot's LAN address: where remote SDKs find the WebRTC signalling.
+    pub wlan_ip: Option<String>,
 }
 
 /// io.protocol.AnyMessage, as the Python SDK uses it.

@@ -89,6 +89,8 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
         },
         error: None,
         version: env!("CARGO_PKG_VERSION").into(),
+        // As Python: the wireless robot only, and not a loopback-only network.
+        wlan_ip: Some(crate::mdns::local_ip()).filter(|ip| wireless && ip != "127.0.0.1"),
     }
 }
 

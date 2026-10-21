@@ -44,7 +44,7 @@ pub fn hardware_id() -> Option<String> {
 }
 
 /// The IP the LAN route goes out of; connecting a UDP socket sends nothing.
-fn local_ip() -> String {
+pub fn local_ip() -> String {
     UdpSocket::bind("0.0.0.0:0")
         .and_then(|s| s.connect("224.0.0.1:9").and(s.local_addr()))
         .map_or("127.0.0.1".into(), |a| a.ip().to_string())
