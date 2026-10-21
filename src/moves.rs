@@ -55,8 +55,9 @@ const SOUND_EXTENSIONS: [&str; 8] = ["wav", "mp3", "ogg", "oga", "opus", "flac",
 /// How far ahead a move with a sound is scheduled: time to build the move,
 /// open the sound device and decode the sound's start before both are due (speaker.rs's test
 /// checks nothing is cut). If the main loop runs late past it, the motion
-/// starts late while the sound is clipped to stay on time.
-pub const START_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(100);
+/// starts late while the sound is clipped to stay on time. On the CM4 a
+/// first sound reaches PLAYING in 67-80 ms (cold device), later ones in 33.
+pub const START_MARGIN: gst::ClockTime = gst::ClockTime::from_mseconds(150);
 
 /// Further than this (magic-mm) from a move's first frame, the head glides
 /// there first instead of jumping.

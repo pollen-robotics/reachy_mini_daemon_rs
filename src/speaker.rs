@@ -212,6 +212,7 @@ mod tests {
     /// rendered at by the (fake)sink: base time + running time.
     fn onset(speaker: &Speaker, sound: glib::Bytes, at: gst::ClockTime) -> Option<gst::ClockTime> {
         let found = Arc::new(Mutex::new(None));
+        let asked = Instant::now();
         let pipeline = speaker.play(sound, at);
         let pad = pipeline.by_name("speaker")?.static_pad("sink")?;
         let keep = found.clone();
@@ -256,6 +257,15 @@ mod tests {
             }
             gst::PadProbeReturn::Ok
         });
+        // Opening a real device must fit in the margin moves leave.
+        let (_, state, _) = pipeline.state(gst::ClockTime::from_seconds(3));
+        let opened = asked.elapsed();
+        eprintln!("{state:?} after {opened:?}");
+        assert_eq!(state, gst::State::Playing);
+        assert!(
+            opened < Duration::from_nanos(crate::moves::START_MARGIN.nseconds()),
+            "{opened:?}"
+        );
         let start = Instant::now();
         while found.lock().unwrap().is_none() && start.elapsed() < Duration::from_secs(3) {
             glib::MainContext::default().iteration(false);
@@ -278,7 +288,11 @@ mod tests {
     #[test]
     fn sounds_play_at_their_time_and_go() {
         gst::init().unwrap();
-        let speaker = Speaker::new(None);
+        // SPEAKER_DEVICE=reachymini_audio_sink: the real speaker, on a robot.
+        let device = std::env::var("SPEAKER_DEVICE")
+            .ok()
+            .filter(|d| !d.is_empty());
+        let speaker = Speaker::new(device.as_deref());
         let ms = |t: gst::ClockTime| t.nseconds() as f64 / 1e6;
 
         // A sound with a silent lead: heard at at + lead.

@@ -412,7 +412,7 @@ speaker correction, gains from `daemon_config.json`. Nothing runs between
 sounds. A sound pipeline is not live and runs on the system clock with its
 base time set to the clock time it must be heard at (start time disabled),
 so its first sample renders then; the move's `clocksync` gets the same
-time as `ts-offset`, 100 ms ahead (`START_MARGIN`), the sound after any
+time as `ts-offset`, 150 ms ahead (`START_MARGIN`), the sound after any
 glide. A recorded move's sound is its sidecar file
 (`recorded_move.SOUND_EXTENSIONS`, `.wav` first); wake_up/goto_sleep ship
 `moves/*.ogg`, made from the SDK's assets by `scripts/gen_rest_moves.py`
@@ -434,11 +434,15 @@ mixes (we mixed twice) and it cost 4.5% of a core idle on the CM4
 loop is 3.5%), plus pad bookkeeping. On the CM4 its placement test passed
 too (0.0 ms, 3/3).
 
-Open on hardware: the dmix design is not tried on the robot yet: device
-open time per sound against the 100 ms margin (run `speaker::tests` there:
-`cargo test --release --no-run` in the cross image, copy the test binary),
-then by ear. A mic measurement (`arecord` on dsnoop, cross-correlated)
-proved unreliable, random even with the motors off.
+On the robot (2026-10-21): `speaker::tests` with
+`SPEAKER_DEVICE=reachymini_audio_sink` (cross-built test binary) plays
+through the real speaker: a sound reaches PLAYING in 65-80 ms when the
+device is cold, ~33 ms after, and lands within 0.1 ms of its placed time;
+`START_MARGIN` went from 100 to 150 ms for headroom. Daemon idle CPU
+dropped from 8.73% to 4.70% of a core (the motor read loop is 4.0% of
+it). Compat scripts pass. Sync by ear: pending. A mic measurement
+(`arecord` on dsnoop, cross-correlated) proved unreliable, random even
+with the motors off.
 
 Still missing: the download when a dataset isn't cached (a `SoupSession` against
 the hub API; Python preloads at boot), and sounds (media, phase 2).
