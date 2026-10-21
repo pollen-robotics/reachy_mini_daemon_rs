@@ -12,11 +12,16 @@
 //!   a local or private-network page or a native webview.
 //!
 //! Requests without an Origin (the Python SDK, curl, native apps) only need
-//! a trusted Host.
+//! a trusted Host. Every request body is capped at 25 MiB, as the Python
+//! daemon caps uploads.
 
 use std::net::IpAddr;
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use serde_json::json;
+use soup::gio::prelude::*;
 use soup::prelude::*;
 
 /// The hostname of a `host[:port]` or `[v6]:port`, lowercased.
@@ -95,8 +100,49 @@ fn deny(msg: &soup::ServerMessage, status: u32, detail: &str) {
     );
 }
 
+/// The largest request body (routers/media.py's MAX_SOUND_UPLOAD_BYTES):
+/// soup keeps a body in memory, so a bigger one is refused as it arrives.
+const MAX_BODY: u64 = 25 * 1024 * 1024;
+
+/// Answers 413 on the raw connection and closes it. A status set before the
+/// body is read only skips it after `Expect: 100-continue`; otherwise soup
+/// would read the whole body first.
+fn too_large(msg: &soup::ServerMessage) {
+    let Some(stream) = msg.steal_connection() else {
+        return;
+    };
+    let body = json!({ "detail": "Request body too large" }).to_string();
+    let reply = format!(
+        "HTTP/1.1 413 Payload Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let _ = stream
+        .output_stream()
+        .write_all(reply.as_bytes(), soup::gio::Cancellable::NONE);
+    let _ = stream.close(soup::gio::Cancellable::NONE);
+}
+
 /// Checks every request before its handler; answers CORS preflights.
 pub fn install(server: &soup::Server) {
+    // Body size: by its announced length, else by what has come so far.
+    server.connect_request_started(|_, msg| {
+        msg.connect_got_headers(|msg| {
+            if msg
+                .request_headers()
+                .is_some_and(|h| h.content_length() as u64 > MAX_BODY)
+            {
+                too_large(msg);
+            }
+        });
+        let seen = Rc::new(Cell::new(0u64));
+        msg.connect_got_chunk(move |msg, chunk| {
+            seen.set(seen.get() + chunk.len() as u64);
+            if seen.get() > MAX_BODY {
+                too_large(msg);
+            }
+        });
+    });
+
     // request-read runs for every request, and a status set here skips the
     // handler. An early handler wouldn't do: early and normal callbacks share
     // one path map, so a route's own entry shadows a catch-all early one.

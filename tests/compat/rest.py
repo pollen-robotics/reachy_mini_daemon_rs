@@ -74,6 +74,8 @@ assert call("/api/motors/set_mode/disabled", "POST", {"Origin": "tauri://localho
 assert call("/api/daemon/status", headers={"Origin": "https://evil.example.com"})[0] == 200  # reads pass
 assert raw_status(f"GET /api/daemon/status HTTP/1.1\r\nHost: {host}:{port}\r\nHost: evil.example.com\r\n\r\n") == 400
 assert raw_status(f"POST /api/motors/set_mode/disabled HTTP/1.1\r\nHost: {host}:{port}\r\nOrigin: http://localhost\r\nOrigin: https://evil.example.com\r\nContent-Length: 0\r\n\r\n") == 400
+# A body over 25 MiB is refused from its headers, before it is read.
+assert raw_status(f"POST /api/move/set_target HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: 104857600\r\n\r\n") == 413
 try:
     with connect(f"ws://{host}:{port}/ws/sdk", origin="https://evil.example.com"):
         raise AssertionError("cross-site WebSocket accepted")
@@ -87,7 +89,7 @@ with urllib.request.urlopen(req, timeout=5) as r:
 pre = urllib.request.Request(base + "/api/motors/set_mode/enabled", method="OPTIONS", headers={"Origin": "tauri://localhost", "Access-Control-Request-Method": "POST", "Access-Control-Request-Headers": "content-type"})
 with urllib.request.urlopen(pre, timeout=5) as r:
     assert r.status == 200 and r.headers["Access-Control-Allow-Origin"] == "tauri://localhost", dict(r.headers)
-print("guard: rebinding, cross-site POST and WebSocket, duplicate headers, CORS")
+print("guard: rebinding, cross-site POST and WebSocket, duplicate headers, CORS, body size")
 
 # The spec, generated from the Rust types: each route must be one Python
 # serves, with the same method; the rest of Python's spec is still to port.
