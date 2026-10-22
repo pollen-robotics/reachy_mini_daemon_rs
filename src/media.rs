@@ -11,7 +11,8 @@
 //! alsasrc reachymini_audio_src ! queue ──────────────── webrtcsink (Opus)
 //! ```
 //!
-//! On the mock bus test sources stand in for the camera and the mic.
+//! Each consumer also gets the data channels (channel.rs). On the mock bus
+//! test sources stand in for the camera and the mic.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -197,6 +198,7 @@ fn on_consumers(
         let peer: String = args[1].get().ok()?;
         let webrtcbin: gst::Element = args[2].get().ok()?;
         webrtcbin.set_property("latency", RX_JITTER_LATENCY_MS);
+        crate::channel::added(&peer, &webrtcbin);
         let mut i = 0i32;
         while let Some(t) = webrtcbin.emit_by_name::<Option<glib::Object>>("get-transceiver", &[&i])
         {
@@ -214,6 +216,7 @@ fn on_consumers(
     let inc = incoming.clone();
     webrtc.connect("consumer-removed", false, move |args| {
         let peer: String = args[1].get().ok()?;
+        crate::channel::removed(&peer);
         if let Some((pipeline, pad, probe)) = inc.lock().unwrap().remove(&peer) {
             pad.remove_probe(probe);
             let _ = pipeline.set_state(gst::State::Null);
@@ -429,6 +432,7 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
+        crate::channel::forget_all();
         for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
             let _ = pipeline.set_state(gst::State::Null);
         }

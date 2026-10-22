@@ -9,6 +9,8 @@ license = "Apache-2.0"
 glib = "0.22"
 gst = { package = "gstreamer", version = "0.25" }
 gst-app = { package = "gstreamer-app", version = "0.25" }
+# Typed data channels: Send, unlike a bare glib::Object.
+gst-webrtc = { package = "gstreamer-webrtc", version = "0.25", features = ["v1_18"] }
 # libsoup 3.6 on ReachyMiniOS (trixie).
 soup = { package = "soup3", version = "0.9", features = ["v3_6"] }
 serde = { version = "1", features = ["derive"] }

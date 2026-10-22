@@ -334,29 +334,58 @@ fn running() -> Vec<MoveUuid> {
     })
 }
 
-/// Request the robot to wake up.
-#[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
-fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
-    let what = Move::Recorded {
+/// wake_up: up from wherever the head is, with its sound.
+pub fn wake_up() -> Move<'static> {
+    Move::Recorded {
         json: glib::Bytes::from_static(WAKE_UP),
         sound: Some(glib::Bytes::from_static(WAKE_UP_SOUND)),
         torque_off: false,
-    };
-    start_task(motors, what)
+    }
+}
+
+/// goto_sleep: down, then the torque off.
+pub fn goto_sleep(motors: &Motors) -> Move<'static> {
+    // _quiesce_aim_sources: offsets would push the head off the sleep pose.
+    motors.set_speech_offsets(vec![0.0; 6]);
+    Move::Recorded {
+        json: glib::Bytes::from_static(GOTO_SLEEP),
+        // Backend.goto_sleep plays the asset as the head starts down.
+        sound: crate::sounds::asset("go_sleep.wav"),
+        torque_off: true,
+    }
+}
+
+/// recorded_move.DEFAULT_EMOTIONS_DATASET.
+pub const EMOTIONS: &str = "pollen-robotics/reachy-mini-emotions-library";
+
+/// A dataset's move and its sound, from the local cache; else the HTTP
+/// status and why.
+pub fn recorded(dataset_name: &str, move_name: &str) -> Result<Move<'static>, (u32, &'static str)> {
+    let moves = dataset(dataset_name).ok_or((404, "dataset not found in the local cache"))?;
+    let path = moves
+        .get(move_name)
+        .ok_or((404, "move not found in the dataset"))?;
+    let json = std::fs::read(path).map_err(|_| (500, "move file unreadable"))?;
+    let sound = SOUND_EXTENSIONS
+        .iter()
+        .find_map(|ext| std::fs::read(path.with_extension(ext)).ok());
+    Ok(Move::Recorded {
+        json: glib::Bytes::from_owned(json),
+        sound: sound.map(glib::Bytes::from_owned),
+        torque_off: false,
+    })
+}
+
+/// Request the robot to wake up.
+#[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
+fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
+    start_task(motors, wake_up())
 }
 
 /// Request the robot to go to sleep: down, then the torque off.
 #[utoipa::path(post, path = "/api/move/play/goto_sleep", responses((status = 200, body = MoveUuid)))]
 fn play_goto_sleep(motors: &Rc<Motors>) -> MoveUuid {
-    // _quiesce_aim_sources: offsets would push the head off the sleep pose.
-    motors.set_speech_offsets(vec![0.0; 6]);
-    let what = Move::Recorded {
-        json: glib::Bytes::from_static(GOTO_SLEEP),
-        // Backend.goto_sleep plays the asset as the head starts down.
-        sound: crate::sounds::asset("go_sleep.wav"),
-        torque_off: true,
-    };
-    start_task(motors, what)
+    start_task(motors, goto_sleep(motors))
 }
 
 /// List available recorded moves in a dataset.
@@ -389,25 +418,9 @@ fn play_recorded_move_dataset(
     dataset_name: &str,
     move_name: &str,
 ) {
-    let Some(moves) = dataset(dataset_name) else {
-        return error(msg, 404, "dataset not found in the local cache");
-    };
-    match moves.get(move_name) {
-        Some(path) => match std::fs::read(path) {
-            Ok(json) => {
-                let sound = SOUND_EXTENSIONS
-                    .iter()
-                    .find_map(|ext| std::fs::read(path.with_extension(ext)).ok());
-                let what = Move::Recorded {
-                    json: glib::Bytes::from_owned(json),
-                    sound: sound.map(glib::Bytes::from_owned),
-                    torque_off: false,
-                };
-                reply(msg, 200, &start_task(motors, what))
-            }
-            Err(_) => error(msg, 500, "move file unreadable"),
-        },
-        None => error(msg, 404, "move not found in the dataset"),
+    match recorded(dataset_name, move_name) {
+        Ok(what) => reply(msg, 200, &start_task(motors, what)),
+        Err((status, why)) => error(msg, status, why),
     }
 }
 

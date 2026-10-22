@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The wire contract of `/ws/sdk`, from reachy_mini's io/protocol.py: what
-//! the Python SDK sends, and what the daemon sends back. Only the messages
-//! that travel on `/ws/sdk`; the JS SDK's data-channel commands come with
-//! the media (phase 2). tests/fixtures/sdk_commands.jsonl is the SDK's own
+//! The wire contract of `/ws/sdk` and the WebRTC data channel, from
+//! reachy_mini's io/protocol.py: what the SDKs send, and what the daemon
+//! sends back. tests/fixtures/sdk_commands.jsonl is the Python SDK's own
 //! output (tests/compat/capture_sdk_commands.py); every line must parse.
 
 use serde::{Deserialize, Serialize};
@@ -85,7 +84,9 @@ pub enum Message {
         offsets: Vec<f64>,
     },
     SetWobbling,
-    SetHeadTracking,
+    SetHeadTracking {
+        enabled: bool,
+    },
     StartRecording,
     StopRecording,
     AppendRecord,
@@ -95,6 +96,38 @@ pub enum Message {
         uuid: String,
         req: GotoTask,
     },
+    // The JS SDK's, over the data channel: each gets a reply.
+    GotoTarget {
+        head: Option<Vec<f64>>,
+        antennas: Option<Vec<f64>>,
+        #[serde(default = "half_second")]
+        duration: f64,
+        body_yaw: Option<f64>,
+    },
+    WakeUp,
+    GotoSleep,
+    PlaySound {
+        file: String,
+    },
+    /// initial_goto_duration is ignored: a far first frame always glides.
+    PlayRecordedMove {
+        move_name: String,
+        dataset_name: Option<String>,
+    },
+    ClearIncomingAudio,
+    SetMotorMode {
+        mode: String,
+    },
+    GetState,
+    GetVersion,
+    GetRobotName,
+    GetImu,
+    SubscribePose,
+    UnsubscribePose,
+}
+
+fn half_second() -> f64 {
+    0.5
 }
 
 /// io.protocol.GotoTaskRequest; a missing part keeps the measured one.

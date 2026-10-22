@@ -59,6 +59,10 @@ impl Recorder {
         self.valve.set_property("drop", false);
     }
 
+    pub fn recording(&self) -> bool {
+        !self.valve.property::<bool>("drop")
+    }
+
     /// Closes the valve and hands over what it let through.
     pub fn stop(&self) -> Vec<Value> {
         self.valve.set_property("drop", true);

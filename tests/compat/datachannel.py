@@ -1,0 +1,139 @@
+"""The JS SDK's data channel, as a WebRTC consumer gets it: commands on
+`data` answered there in Python's shapes, and PoseFrames on `pose` after
+subscribe_pose. A webrtcsrc consumer stands in for the browser.
+
+Run with reachy_mini's venv and gst-plugins-rs on GST_PLUGIN_PATH:
+
+    GST_PLUGIN_PATH=... <reachy_mini>/.venv/bin/python -I tests/compat/datachannel.py [host]
+"""
+
+import json
+import sys
+import time
+
+import gi
+
+gi.require_version("Gst", "1.0")
+from gi.repository import GLib, Gst  # noqa: E402
+
+from reachy_mini.media.webrtc_utils import find_producer_peer_id_by_name  # noqa: E402
+
+host = sys.argv[1] if len(sys.argv) > 1 else "localhost"
+Gst.init([])
+loop = GLib.MainLoop()
+
+src = Gst.ElementFactory.make("webrtcsrc")
+signaller = src.get_property("signaller")
+signaller.set_property("producer-peer-id", find_producer_peer_id_by_name(host, 8443, "reachymini"))
+signaller.set_property("uri", f"ws://{host}:8443")
+pipeline = Gst.Pipeline()
+pipeline.add(src)
+
+
+def on_pad(_, pad):
+    sink = Gst.ElementFactory.make("fakesink")
+    pipeline.add(sink)
+    sink.sync_state_with_parent()
+    pad.link(sink.get_static_pad("sink"))
+
+
+src.connect("pad-added", on_pad)
+
+replies, pose_frames, data = [], [], {}
+
+
+def on_data_message(_, text):
+    replies.append(json.loads(text))
+
+
+def on_pose_message(_, text):
+    pose_frames.append((time.monotonic(), json.loads(text)))
+
+
+def on_channel(_, channel):
+    label = channel.get_property("label")
+    if label == "data":
+        data["channel"] = channel
+        channel.connect("on-message-string", on_data_message)
+    elif label == "pose":
+        channel.connect("on-message-string", on_pose_message)
+
+
+def on_element(_, _bin, element):
+    if element.get_factory() and element.get_factory().get_name() == "webrtcbin":
+        element.connect("on-data-channel", on_channel)
+
+
+src.connect("deep-element-added", on_element)
+
+
+def send(cmd):
+    data["channel"].emit("send-string", json.dumps(cmd))
+
+
+def ask(cmd, timeout=3.0, match=None):
+    """Sends `cmd`, returns the first new reply that `match`es."""
+    seen = len(replies)
+    send(cmd)
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        GLib.MainContext.default().iteration(False)
+        for r in replies[seen:]:
+            if match is None or match(r):
+                return r
+        time.sleep(0.005)
+    raise AssertionError(f"no reply to {cmd}")
+
+
+def pump(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        GLib.MainContext.default().iteration(False)
+        time.sleep(0.005)
+
+
+pipeline.set_state(Gst.State.PLAYING)
+end = time.monotonic() + 15
+while "channel" not in data or data["channel"].get_property("ready-state").value_nick != "open":
+    assert time.monotonic() < end, "no data channel"
+    pump(0.05)
+print("data channel open")
+
+assert "version" in ask({"type": "get_version"}), replies
+name = ask({"type": "get_robot_name"})
+assert name["command"] == "get_robot_name" and name["name"], name
+state = ask({"type": "get_state"})["state"]
+for key in ("head_pose", "antennas", "head_joint_positions", "body_yaw", "motor_mode", "is_move_running"):
+    assert key in state, (key, state)
+assert len(state["head_pose"]) == 4 and len(state["head_joint_positions"]) == 7, state
+bad = ask({"type": "set_motor_mode", "mode": "floppy"})
+assert bad["command"] == "set_motor_mode" and "error" in bad, bad
+# Python's reply has no `command` here; this daemon's has, so a JS SDK call fails fast.
+assert "error" in ask({"type": "no_such_command"}), replies[-1]
+assert "error" in ask({"type": "set_target", "head": "nope"}), replies[-1]
+
+ok = ask({"type": "subscribe_pose"})
+assert ok == {"status": "ok", "command": "subscribe_pose"}, ok
+pump(2.0)
+assert len(pose_frames) >= 40, f"{len(pose_frames)} pose frames in 2 s"
+seqs = [f["seq"] for _, f in pose_frames]
+assert seqs == sorted(seqs), "pose seq not increasing"
+rate = (len(pose_frames) - 1) / (pose_frames[-1][0] - pose_frames[0][0])
+ask({"type": "unsubscribe_pose"})
+pump(0.3)
+n = len(pose_frames)
+pump(0.5)
+assert len(pose_frames) == n, "pose frames after unsubscribe"
+print(f"pose: {n} frames at {rate:.1f} Hz, seq {seqs[0]}..{seqs[-1]}")
+
+head = [v for row in state["head_pose"] for v in row]
+t0 = time.monotonic()
+done = ask(
+    {"type": "goto_target", "head": head, "duration": 0.5},
+    match=lambda r: r.get("command") == "goto_target",
+)
+assert done == {"status": "ok", "command": "goto_target", "completed": True}, done
+print(f"goto_target completed after {time.monotonic() - t0:.2f} s")
+
+pipeline.set_state(Gst.State.NULL)
+print("OK")

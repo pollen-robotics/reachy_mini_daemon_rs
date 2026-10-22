@@ -224,18 +224,25 @@ fn play_sound(msg: &soup::ServerMessage, motors: &Motors) {
     let Ok(req) = serde_json::from_slice::<PlaySound>(body.as_deref().unwrap_or_default()) else {
         return error(msg, 422, "body must be {\"file\": ...}");
     };
-    let Some(sound) = resolve(&req.file) else {
+    if !play(motors, &req.file) {
         // Python answered ok and only logged it.
-        return error(
-            msg,
-            404,
-            "no such sound: not uploaded, not a file, not an asset",
-        );
+        return error(msg, 404, NO_SUCH_SOUND);
+    }
+    reply(msg, 200, &OK)
+}
+
+pub const NO_SUCH_SOUND: &str = "no such sound: not uploaded, not a file, not an asset";
+
+/// Plays `file` (see resolve), stopping the sounds playing; false if
+/// there's no such sound.
+pub fn play(motors: &Motors, file: &str) -> bool {
+    let Some(sound) = resolve(file) else {
+        return false;
     };
     let speaker = &motors.speaker;
     speaker.stop();
     speaker.play(sound, speaker.now() + crate::moves::START_MARGIN);
-    reply(msg, 200, &OK)
+    true
 }
 
 /// Stop the sounds playing.

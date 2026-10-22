@@ -2,17 +2,22 @@
 
 //! `/ws/sdk`, the Python SDK's WebSocket (io/ws_server.py): commands in, no
 //! replies; joint_positions and head_pose at 50 Hz and daemon_status at 1 Hz
-//! out, to every client.
+//! out, to every client. Its commands and the data channel's (channel.rs)
+//! go through one dispatch.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use soup::prelude::*;
 
+use crate::media::Media;
 use crate::motors::Motors;
 use crate::moves::{self, Move};
-use crate::protocol::{DaemonStatus, Message, RobotBackendStatus, ServerMsg};
+use crate::protocol::{
+    DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
+};
+use crate::{channel, sounds};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -111,9 +116,75 @@ pub fn task_finished(uuid: &str, error: Option<&str>) {
     )
 }
 
-/// Backend.process_command for /ws/sdk: replies are discarded there, so
-/// only side effects and broadcasts matter.
-fn dispatch(motors: &Rc<Motors>, msg: Message) {
+/// A command's answer: sent back on the data channel, dropped on /ws/sdk
+/// (as Python).
+pub type Reply = Rc<dyn Fn(Value)>;
+
+fn ok(command: &str) -> Value {
+    json!({"status": "ok", "command": command})
+}
+
+/// StateSnapshot: get_state's `state` and the pose channel's frames. No
+/// face tracking, DoA or IMU yet.
+pub fn state(motors: &Motors) -> Value {
+    let (joints, pose) = motors.measured();
+    let read = !joints.is_empty() && !pose.is_empty();
+    json!({
+        "head_pose": read.then(|| pose[..16].chunks(4).collect::<Vec<_>>()),
+        "antennas": read.then(|| &joints[7..9]),
+        "head_joint_positions": read.then(|| &joints[..7]),
+        "body_yaw": joints.first().copied().unwrap_or_default(),
+        "motor_mode": motors.mode(),
+        "is_recording": motors.recorder.recording(),
+        "is_move_running": motors.busy(),
+        "face_target": {"detected": false, "x": null, "y": null, "roll": null, "ts": null},
+        "doa": null,
+        "imu": null,
+    })
+}
+
+/// Plays `what`, replying once it's over (the JS SDK awaits `completed`).
+fn play_then_reply(motors: &Rc<Motors>, what: Move, command: &'static str, reply: Reply) {
+    moves::play(
+        motors,
+        what,
+        Box::new(move |_, err| {
+            reply(match err {
+                None => json!({"status": "ok", "command": command, "completed": true}),
+                Some(e) => json!({"error": e, "command": command}),
+            })
+        }),
+    )
+}
+
+/// Backend._handle_webrtc_message: `text` parsed and run. An unknown or
+/// malformed command is answered with its `command`, so the JS SDK's call
+/// fails instead of waiting for a reply that never comes.
+pub fn handle(motors: &Rc<Motors>, media: &Media, text: &[u8], peer: Option<&str>, reply: Reply) {
+    let value: Value = match serde_json::from_slice(text) {
+        Ok(v) => v,
+        Err(e) => return reply(json!({"error": format!("Invalid command: {e}")})),
+    };
+    let kind = value["type"].as_str().unwrap_or_default().to_owned();
+    match serde_json::from_value::<Message>(value) {
+        Ok(msg) => dispatch(motors, media, msg, &kind, peer, reply),
+        Err(e) => {
+            eprintln!("command: {e}: {}", String::from_utf8_lossy(text));
+            reply(json!({"error": format!("Invalid command: {e}"), "command": kind}))
+        }
+    }
+}
+
+/// Backend.process_command.
+fn dispatch(
+    motors: &Rc<Motors>,
+    media: &Media,
+    msg: Message,
+    kind: &str,
+    peer: Option<&str>,
+    reply: Reply,
+) {
+    // reachymix drops targets while a move runs, as Python ignores them.
     match msg {
         Message::SetTarget { head } => motors.set_target(Some(head), None, None),
         Message::SetFullTarget {
@@ -127,38 +198,126 @@ fn dispatch(motors: &Rc<Motors>, msg: Message) {
         Message::SetSpeechOffsets { offsets } => motors.set_speech_offsets(offsets),
         // reachyik always places the body yaw; the SDK asks for it on connect.
         Message::SetAutomaticBodyYaw { enabled: true } => (),
-        Message::StartRecording => motors.recorder.start(),
+        Message::StartRecording => {
+            motors.recorder.start();
+            return reply(json!({"status": "ok", "command": kind, "is_recording": true}));
+        }
         // The daemon records what it commands (record.rs), not the SDK's copies.
         Message::AppendRecord => (),
         Message::StopRecording => {
             let data = motors.recorder.stop();
             broadcast(&ServerMsg::RecordedData { data }.json());
+            return reply(json!({"status": "ok", "command": kind, "is_recording": false}));
         }
-        Message::Task { uuid, req } => moves::play(
-            motors,
-            Move::Goto(&req),
-            Box::new(move |_, err| task_finished(&uuid, err.as_deref())),
-        ),
-        // Joint-space targets, Placo, media and tracking aren't there yet.
-        other => eprintln!("/ws/sdk: unsupported {other:?}"),
+        Message::Task { uuid, req } => {
+            return moves::play(
+                motors,
+                Move::Goto(&req),
+                Box::new(move |_, err| task_finished(&uuid, err.as_deref())),
+            );
+        }
+        Message::GotoTarget {
+            head,
+            antennas,
+            duration,
+            body_yaw,
+        } => {
+            let req = GotoTask {
+                head,
+                antennas,
+                duration,
+                method: Interpolation::MinJerk,
+                body_yaw,
+            };
+            return play_then_reply(motors, Move::Goto(&req), "goto_target", reply);
+        }
+        Message::WakeUp => return play_then_reply(motors, moves::wake_up(), "wake_up", reply),
+        Message::GotoSleep => {
+            return play_then_reply(motors, moves::goto_sleep(motors), "goto_sleep", reply);
+        }
+        Message::PlaySound { file } => {
+            if !sounds::play(motors, &file) {
+                return reply(json!({"error": sounds::NO_SUCH_SOUND, "command": kind}));
+            }
+        }
+        Message::PlayRecordedMove {
+            move_name,
+            dataset_name,
+        } => {
+            let dataset = dataset_name.as_deref().unwrap_or(moves::EMOTIONS);
+            return match moves::recorded(dataset, &move_name) {
+                // Acked once dispatched, not once played (as Python).
+                Ok(what) => {
+                    moves::play(
+                        motors,
+                        what,
+                        Box::new(|_, err| {
+                            if let Some(e) = err {
+                                eprintln!("play_recorded_move: {e}");
+                            }
+                        }),
+                    );
+                    reply(json!({"command": kind, "status": "ok", "move_name": move_name}))
+                }
+                Err((_, why)) => reply(json!({"command": kind, "status": "error", "error": why})),
+            };
+        }
+        Message::ClearIncomingAudio => media.clear_incoming_audio(),
+        Message::SetMotorMode { mode } => {
+            return reply(match serde_json::from_value(Value::from(mode.as_str())) {
+                Ok(MotorControlMode::GravityCompensation) => json!({
+                    "error": "Gravity compensation is only supported with the Placo kinematics engine.",
+                    "command": kind,
+                }),
+                Ok(m) => {
+                    motors.set_torque(m == MotorControlMode::Enabled, None);
+                    json!({"motor_mode": mode, "status": "ok"})
+                }
+                Err(_) => {
+                    json!({"error": format!("'{mode}' is not a valid MotorControlMode"), "command": kind})
+                }
+            });
+        }
+        Message::GetState => return reply(json!({"state": state(motors)})),
+        Message::GetVersion => return reply(json!({"version": env!("CARGO_PKG_VERSION")})),
+        Message::GetRobotName => {
+            return reply(json!({"command": kind, "name": crate::mdns::robot_name()}));
+        }
+        // No IMU read yet: what IMU-less hardware answers.
+        Message::GetImu => return reply(json!({"command": kind, "imu": null})),
+        // No tracking pipeline yet: Python's answer when it can't start.
+        Message::SetHeadTracking { enabled } => {
+            let status = if enabled { "unavailable" } else { "ok" };
+            return reply(json!({"status": status, "command": kind, "enabled": false}));
+        }
+        Message::SubscribePose | Message::UnsubscribePose => {
+            if let Some(peer) = peer {
+                channel::subscribe_pose(motors, peer, matches!(msg, Message::SubscribePose));
+            }
+        }
+        // Joint-space targets, Placo, wobbling aren't there yet.
+        other => {
+            eprintln!("command: unsupported {other:?}");
+            return reply(
+                json!({"error": format!("{kind} is not supported by this daemon"), "command": kind}),
+            );
+        }
     }
+    reply(ok(kind))
 }
 
 /// Adds `/ws/sdk` to `server`.
-pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
+pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<Media>, wireless: bool) {
     server.add_websocket_handler(Some("/ws/sdk"), None, &[], move |_, _, _, conn| {
         // The SDK waits for a status after connecting: don't make it wait a second.
         conn.send_text(&daemon_status_json(&motors, wireless));
         CLIENTS.with_borrow_mut(|clients| clients.push(conn.clone()));
-        let motors = motors.clone();
+        let (motors, media) = (motors.clone(), media.clone());
+        let drop_reply: Reply = Rc::new(|_| ());
         conn.connect_message(move |_, kind, bytes| {
             // WebsocketDataType::Text
-            if kind != 1 {
-                return;
-            }
-            match serde_json::from_slice::<Message>(bytes) {
-                Ok(msg) => dispatch(&motors, msg),
-                Err(e) => eprintln!("/ws/sdk: {e}: {}", String::from_utf8_lossy(bytes)),
+            if kind == 1 {
+                handle(&motors, &media, bytes, None, drop_reply.clone());
             }
         });
     });

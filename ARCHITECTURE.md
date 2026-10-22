@@ -492,6 +492,26 @@ one `slice.py` run timed out waiting 1.5 s for a /ws/sdk message, not
 reproduced. Two listeners for 2 min, camera on: on the robot (localhost)
 the largest gap between joint_positions is 23 ms, over Wi-Fi 131 ms, both
 receiving all 6000: the daemon broadcasts steadily, the jitter is Wi-Fi's.
+
+Status 2026-10-22, data channels (`src/channel.rs`): each consumer gets an
+ordered `data` channel at consumer-added, before the offer. Its commands go
+through the same `sdk::handle` as `/ws/sdk`, with a reply callback (dropped
+on `/ws/sdk`, as Python). Replies over 60 kB go out as `message_chunk`
+frames. `subscribe_pose` opens an unordered, no-retransmit `pose` channel
+(DCEP, no renegotiation) and a 33 ms timer pushes `{"state", "seq"}` to the
+subscribers; the timer stops with the last one. Handled: targets, torque,
+motor mode, offsets, recording, goto_target/wake_up/goto_sleep (replied with
+`completed` once played), play_sound, play_recorded_move (acked on
+dispatch), clear_incoming_audio, get_state/version/robot_name/imu (null),
+set_head_tracking (`unavailable`). Anything else, and a malformed command,
+gets `{"error", "command"}`: Python leaves `command` out of a parse error,
+which leaves a JS SDK call waiting for its timeout. Not yet: uploads,
+stop_move/cancel_*, logs, volume, audio config, telemetry, robot name and
+first-wake-up writes, JSON-RPC (sidecar). The typed
+`gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
+cross from webrtcsink's threads to the main loop. On the robot
+`tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both
+daemons: 30.2 Hz of pose frames, goto_target completed after 0.52 s.
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
