@@ -22,6 +22,7 @@ use crate::rest::{HttpError, error, reply, route};
     media_status,
     release_media,
     acquire_media,
+    clear_incoming_audio,
     play_sound,
     stop_sound,
     list_sounds,
@@ -189,6 +190,14 @@ fn release_media(media: &crate::media::Media) -> Status {
     OK
 }
 
+/// Drop audio received from WebRTC clients that is queued for the speaker
+/// (barge-in: the robot stops speaking at once).
+#[utoipa::path(post, path = "/api/media/clear_incoming_audio", responses((status = 200, body = Status)))]
+fn clear_incoming_audio(media: &crate::media::Media) -> Status {
+    media.clear_incoming_audio();
+    OK
+}
+
 /// Re-acquire camera and audio hardware.
 #[utoipa::path(
     post,
@@ -346,6 +355,13 @@ fn upload_sound(msg: &soup::ServerMessage) {
 
 /// Adds the routes to `server`.
 pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<crate::media::Media>) {
+    let m = media.clone();
+    route(
+        server,
+        "POST",
+        "/api/media/clear_incoming_audio",
+        move |msg, _| reply(msg, 200, &clear_incoming_audio(&m)),
+    );
     let m = media.clone();
     route(server, "POST", "/api/media/release", move |msg, _| {
         reply(msg, 200, &release_media(&m))

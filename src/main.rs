@@ -89,7 +89,7 @@ fn main() {
     ));
     let main_loop = glib::MainLoop::new(None, false);
     // No camera only costs media: the motors and the API run without it.
-    let media = media::Media::start(a.mock_bus);
+    let media = media::Media::start(a.mock_bus, motors.speaker.output());
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.

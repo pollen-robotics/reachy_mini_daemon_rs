@@ -516,9 +516,18 @@ Opus FEC checked in webrtcsink's session dump on the robot: `inband-fec=TRUE`,
 `packet-loss-percentage=20`, next to the v4l2 H264 encoder. On the mock in
 the build image webrtcsink fails ("Failed to
 request pad from webrtcbin"): the image's stock GStreamer with the laptop's
-gst-plugins-rs build, not a setup to test WebRTC on. Not yet: the client's
-audio to the speaker (the SDK logs "No OPUS sink pad found on webrtcbin"),
-the data and pose channels, TURN, the central relay.
+gst-plugins-rs build, not a setup to test WebRTC on. Client audio to the speaker
+(2026-10-22): on `consumer-added`, `webrtcbin latency=300` and every
+transceiver `sendrecv` (the SDK then finds its Opus sink pad); an incoming
+audio pad gets a probe copying RTP into its own pipeline, `appsrc !
+rtpopusdepay ! opusdec use-inband-fec plc !` the speaker's output chain
+(`speaker::Output`, same EQ, limiter and dmix device as sounds), on the
+media pipeline's base time; dropped on `consumer-removed` and with the
+media pipeline. `/api/media/clear_incoming_audio` flushes it
+(`reset_time=false`). On the robot the SDK's send chain comes up and the
+daemon plays each client's audio; by ear: pending. Not yet: the head
+wobbler on that audio (phase 3), the data and pose channels, TURN, the
+central relay.
 
 Sound routes (2026-10-21, `src/sounds.rs`): `play_sound` resolves `file`
 as routers/media.py does (an upload's name, a path on the robot, an asset

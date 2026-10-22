@@ -14,12 +14,15 @@
 //! On the mock bus test sources stand in for the camera and the mic.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 
 use crate::motors::make;
+use crate::speaker::Output;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RELEASED: AtomicBool = AtomicBool::new(false);
@@ -43,14 +46,16 @@ pub fn available() -> bool {
 pub struct Media {
     sender: RefCell<Option<Sender>>,
     mock: bool,
+    output: Output,
 }
 
 impl Media {
     /// Starts the camera; without one the daemon runs with no media.
-    pub fn start(mock: bool) -> Rc<Media> {
+    pub fn start(mock: bool, output: Output) -> Rc<Media> {
         let media = Rc::new(Media {
             sender: RefCell::default(),
             mock,
+            output,
         });
         if let Err(e) = media.open() {
             eprintln!("media: not started: {e}");
@@ -61,9 +66,9 @@ impl Media {
     /// With WebRTC if it starts, else the camera socket alone: a missing
     /// plugin, mic or busy :8443 must not take the local camera with it.
     fn open(&self) -> Result<(), glib::BoolError> {
-        let sender = Sender::start(self.mock, true).or_else(|e| {
+        let sender = Sender::start(self.mock, Some(&self.output)).or_else(|e| {
             eprintln!("media: no WebRTC ({e}), camera socket only");
-            Sender::start(self.mock, false)
+            Sender::start(self.mock, None)
         })?;
         crate::graph::add("media", &sender.pipeline);
         *self.sender.borrow_mut() = Some(sender);
@@ -91,6 +96,20 @@ impl Media {
     pub fn stop(&self) {
         self.sender.take();
     }
+
+    /// media_server.clear_incoming_audio (barge-in): drops the client audio
+    /// queued for the speaker.
+    pub fn clear_incoming_audio(&self) {
+        if let Some(sender) = &*self.sender.borrow() {
+            for (pipeline, _, _) in sender.incoming.lock().unwrap().values() {
+                if let Some(src) = pipeline.by_name("audio_in") {
+                    // reset_time=false: buffers keep the shared timeline.
+                    src.send_event(gst::event::FlushStart::new());
+                    src.send_event(gst::event::FlushStop::new(false));
+                }
+            }
+        }
+    }
 }
 
 /// daemon/utils.py's CAMERA_SOCKET_PATH.
@@ -101,10 +120,18 @@ pub const SPECS_NAME: &str = "wireless";
 const IPC_FPS: i32 = 10;
 /// media_server.TX_OPUS_FEC_LOSS_PERC: Opus FEC sized for this loss.
 const OPUS_LOSS_PERCENT: i32 = 20;
+/// media_server.RX_JITTER_LATENCY_MS: room for Wi-Fi jitter on the client's
+/// audio before it starves the speaker.
+const RX_JITTER_LATENCY_MS: u32 = 300;
+
+/// Client audio playing on the speaker, by peer: its pipeline, and the pad
+/// and probe that feed it.
+type Incoming = Arc<Mutex<HashMap<String, (gst::Pipeline, gst::Pad, gst::PadProbeId)>>>;
 
 /// media_server's sender pipeline: camera and mic, to local apps and WebRTC.
 pub struct Sender {
     pub pipeline: gst::Pipeline,
+    incoming: Incoming,
     _watch: gst::bus::BusWatchGuard,
 }
 
@@ -155,10 +182,116 @@ fn webrtcsink(mock: bool) -> Result<gst::Element, glib::BoolError> {
     Ok(sink)
 }
 
+/// media_server's per-consumer setup: a deeper receive jitter buffer, every
+/// transceiver sendrecv so clients can send audio back (the SDK finds no
+/// Opus sink pad otherwise), and their audio to the speaker. Runs on
+/// webrtcsink's threads.
+fn on_consumers(
+    webrtc: &gst::Element,
+    sender: &gst::Pipeline,
+    incoming: &Incoming,
+    output: &Output,
+) {
+    let (sender, inc, output) = (sender.downgrade(), incoming.clone(), output.clone());
+    webrtc.connect("consumer-added", false, move |args| {
+        let peer: String = args[1].get().ok()?;
+        let webrtcbin: gst::Element = args[2].get().ok()?;
+        webrtcbin.set_property("latency", RX_JITTER_LATENCY_MS);
+        let mut i = 0i32;
+        while let Some(t) = webrtcbin.emit_by_name::<Option<glib::Object>>("get-transceiver", &[&i])
+        {
+            t.set_property_from_str("direction", "sendrecv");
+            i += 1;
+        }
+        let (sender, inc, output) = (sender.clone(), inc.clone(), output.clone());
+        webrtcbin.connect_pad_added(move |_, pad| {
+            if let Some(sender) = sender.upgrade() {
+                play_incoming(&peer, pad, &sender, &inc, &output);
+            }
+        });
+        None
+    });
+    let inc = incoming.clone();
+    webrtc.connect("consumer-removed", false, move |args| {
+        let peer: String = args[1].get().ok()?;
+        if let Some((pipeline, pad, probe)) = inc.lock().unwrap().remove(&peer) {
+            pad.remove_probe(probe);
+            let _ = pipeline.set_state(gst::State::Null);
+        }
+        None
+    });
+}
+
+/// media_server._on_consumer_pad_added: a client's audio to the speaker.
+/// Nothing may be added inside webrtcsink, so a probe copies the RTP into a
+/// pipeline of its own and drops it there. That pipeline shares the media
+/// pipeline's base time: the RTP timestamps are on its timeline.
+fn play_incoming(
+    peer: &str,
+    pad: &gst::Pad,
+    sender: &gst::Pipeline,
+    incoming: &Incoming,
+    output: &Output,
+) {
+    let caps = pad.current_caps().unwrap_or_else(|| pad.query_caps(None));
+    let audio = caps.structure(0).and_then(|s| s.get::<&str>("media").ok()) == Some("audio");
+    if pad.direction() != gst::PadDirection::Src || !audio {
+        return;
+    }
+    let pipeline = gst::Pipeline::with_name(&format!("incoming_{peer}"));
+    pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+    pipeline.set_start_time(gst::ClockTime::NONE);
+    pipeline.set_base_time(sender.base_time().unwrap_or_default());
+    let src = make("appsrc", "audio_in");
+    src.set_property("caps", &caps);
+    src.set_property("is-live", true);
+    src.set_property_from_str("format", "time");
+    let decode = make("opusdec", "decode");
+    // The client's Opus FEC rebuilds a lost frame from the next packet (one
+    // frame later); PLC hides what it can't.
+    decode.set_property("use-inband-fec", true);
+    decode.set_property("plc", true);
+    let mut chain = vec![src.clone(), make("rtpopusdepay", "depay"), decode];
+    chain.extend(output.chain());
+    if pipeline
+        .add_many(&chain)
+        .and_then(|_| gst::Element::link_many(&chain))
+        .is_err()
+    {
+        eprintln!("media: no playback for {peer}'s audio");
+        return;
+    }
+    // Built off the main loop: errors go to stderr from here.
+    pipeline.bus().unwrap().set_sync_handler(|_, msg| {
+        if let gst::MessageView::Error(e) = msg.view() {
+            eprintln!("media: client audio: {} ({:?})", e.error(), e.debug());
+        }
+        gst::BusSyncReply::Drop
+    });
+    let _ = pipeline.set_state(gst::State::Playing);
+    let appsrc = src.downcast::<gst_app::AppSrc>().unwrap();
+    let probe = pad.add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+        if let Some(buffer) = info.buffer() {
+            let _ = appsrc.push_buffer(buffer.clone());
+        }
+        gst::PadProbeReturn::Drop
+    });
+    if let Some(probe) = probe {
+        eprintln!("media: playing {peer}'s audio");
+        let old = incoming
+            .lock()
+            .unwrap()
+            .insert(peer.to_owned(), (pipeline, pad.clone(), probe));
+        if let Some((old, _, _)) = old {
+            let _ = old.set_state(gst::State::Null);
+        }
+    }
+}
+
 impl Sender {
     /// The robot's camera and mic, or test sources with `mock`; with
     /// `webrtc` they also go to webrtcsink.
-    pub fn start(mock: bool, webrtc: bool) -> Result<Sender, glib::BoolError> {
+    pub fn start(mock: bool, webrtc: Option<&Output>) -> Result<Sender, glib::BoolError> {
         let pipeline = gst::Pipeline::with_name("media");
         // One timeline with the other pipelines (ARCHITECTURE.md).
         pipeline.use_clock(Some(&gst::SystemClock::obtain()));
@@ -211,8 +344,9 @@ impl Sender {
         }
         ipc_chain.push(&ipc);
         gst::Element::link_many(ipc_chain)?;
-        if webrtc {
-            Self::add_webrtc(&pipeline, &tee, mock)?;
+        let incoming = Incoming::default();
+        if let Some(output) = webrtc {
+            Self::add_webrtc(&pipeline, &tee, mock, &incoming, output)?;
         }
 
         let watch = pipeline
@@ -237,6 +371,7 @@ impl Sender {
         RUNNING.store(true, Ordering::Relaxed);
         Ok(Sender {
             pipeline,
+            incoming,
             _watch: watch,
         })
     }
@@ -249,8 +384,11 @@ impl Sender {
         pipeline: &gst::Pipeline,
         tee: &gst::Element,
         mock: bool,
+        incoming: &Incoming,
+        output: &Output,
     ) -> Result<(), glib::BoolError> {
         let webrtc = webrtcsink(mock)?;
+        on_consumers(&webrtc, pipeline, incoming, output);
         let video_queue = make("queue", "webrtc_video_queue");
         pipeline.add_many([&webrtc, &video_queue])?;
         gst::Element::link_many([tee, &video_queue])?;
@@ -291,6 +429,9 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
+        for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
+            let _ = pipeline.set_state(gst::State::Null);
+        }
         let _ = self.pipeline.set_state(gst::State::Null);
         let _ = std::fs::remove_file(SOCKET);
     }

@@ -30,10 +30,60 @@ const DEFAULT_EQ: [f64; 10] = [
 /// The sounds playing, kept alive (with their bus watch) until they end.
 type Playing = Rc<RefCell<Vec<(gst::Pipeline, gst::bus::BusWatchGuard)>>>;
 
-pub struct Speaker {
+/// The speaker's output chain: Python's speaker correction into the
+/// device. Plain data, so other threads build it too (client audio).
+#[derive(Clone)]
+pub struct Output {
     /// The ALSA device; None: a clocked fakesink (the mock bus).
     device: Option<String>,
     eq: [f64; 10],
+}
+
+impl Output {
+    /// `audioconvert ! F32 ! equalizer-10bands ! audiodynamic ! audioconvert
+    /// ! audioresample ! alsasink`, unlinked, to add and link after a source.
+    pub fn chain(&self) -> Vec<gst::Element> {
+        let f32 = make("capsfilter", "f32");
+        f32.set_property(
+            "caps",
+            gst::Caps::builder("audio/x-raw")
+                .field("format", "F32LE")
+                .build(),
+        );
+        let eq = make("equalizer-10bands", "eq");
+        for (i, gain) in self.eq.iter().enumerate() {
+            eq.set_property(&format!("band{i}"), gain);
+        }
+        // A brickwall limiter: EQ boosts never clip at the int conversion.
+        let limiter = make("audiodynamic", "limiter");
+        limiter.set_property("threshold", 0.9f32);
+        limiter.set_property("ratio", 0.0f32);
+        let sink = match &self.device {
+            Some(device) => {
+                let s = make("alsasink", "speaker");
+                s.set_property("device", device);
+                s
+            }
+            None => {
+                let s = make("fakesink", "speaker");
+                s.set_property("sync", true);
+                s
+            }
+        };
+        vec![
+            make("audioconvert", "convert"),
+            f32,
+            eq,
+            limiter,
+            make("audioconvert", "out_convert"),
+            make("audioresample", "resample"),
+            sink,
+        ]
+    }
+}
+
+pub struct Speaker {
+    output: Output,
     playing: Playing,
 }
 
@@ -52,10 +102,17 @@ fn eq_gains() -> [f64; 10] {
 impl Speaker {
     pub fn new(device: Option<&str>) -> Speaker {
         Speaker {
-            device: device.map(str::to_owned),
-            eq: eq_gains(),
+            output: Output {
+                device: device.map(str::to_owned),
+                eq: eq_gains(),
+            },
             playing: Playing::default(),
         }
+    }
+
+    /// The output chain, for other pipelines that play on the speaker.
+    pub fn output(&self) -> Output {
+        self.output.clone()
     }
 
     /// The clock moves and sounds are placed on.
@@ -75,49 +132,12 @@ impl Speaker {
         let src = make("giostreamsrc", "src");
         src.set_property("stream", soup::gio::MemoryInputStream::from_bytes(&sound));
         let decode = make("decodebin", "decode");
-        let convert = make("audioconvert", "convert");
-        let f32 = make("capsfilter", "f32");
-        f32.set_property(
-            "caps",
-            gst::Caps::builder("audio/x-raw")
-                .field("format", "F32LE")
-                .build(),
-        );
-        let eq = make("equalizer-10bands", "eq");
-        for (i, gain) in self.eq.iter().enumerate() {
-            eq.set_property(&format!("band{i}"), gain);
-        }
-        // A brickwall limiter: EQ boosts never clip at the int conversion.
-        let limiter = make("audiodynamic", "limiter");
-        limiter.set_property("threshold", 0.9f32);
-        limiter.set_property("ratio", 0.0f32);
-        let out_convert = make("audioconvert", "out_convert");
-        let resample = make("audioresample", "resample");
-        let sink = match &self.device {
-            Some(device) => {
-                let s = make("alsasink", "speaker");
-                s.set_property("device", device);
-                s
-            }
-            None => {
-                let s = make("fakesink", "speaker");
-                s.set_property("sync", true);
-                s
-            }
-        };
-        let chain = [
-            &convert,
-            &f32,
-            &eq,
-            &limiter,
-            &out_convert,
-            &resample,
-            &sink,
-        ];
+        let chain = self.output.chain();
+        let convert = chain[0].clone();
         pipeline.add_many([&src, &decode]).unwrap();
-        pipeline.add_many(chain).unwrap();
+        pipeline.add_many(&chain).unwrap();
         src.link(&decode).unwrap();
-        gst::Element::link_many(chain).unwrap();
+        gst::Element::link_many(&chain).unwrap();
         let convert_sink = convert.static_pad("sink").unwrap();
         decode.connect_pad_added(move |_, pad| {
             if !convert_sink.is_linked() {
@@ -146,7 +166,7 @@ impl Speaker {
             })
             .expect("bus watch");
         if pipeline.set_state(gst::State::Playing).is_err() {
-            eprintln!("speaker: can't play on {:?}", self.device);
+            eprintln!("speaker: can't play on {:?}", self.output.device);
             let _ = pipeline.set_state(gst::State::Null);
             return pipeline;
         }
