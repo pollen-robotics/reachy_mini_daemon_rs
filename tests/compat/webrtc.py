@@ -42,6 +42,7 @@ assert not np.array_equal(frames[0], frames[-1]), "frames never change"
 samples = np.concatenate(audio) if audio else np.zeros(0)
 assert len(samples) >= 16000, f"{len(samples)} audio samples"
 rms = float(np.sqrt(np.mean(samples.astype(np.float64) ** 2)))
-assert rms > 0.01, f"silent mic: rms {rms}"
+# A live mic has a noise floor (~1e-3 in a quiet room); a dead stream is 0.
+assert rms > 1e-4, f"dead mic: rms {rms}"
 print(f"video: {len(frames)} distinct frames {frames[0].shape}; audio: {len(samples)} samples at {rate} Hz, rms {rms:.3f}")
 print("OK")

@@ -507,7 +507,14 @@ on :8443, `meta name=reachymini`, Opus `inband-fec` + 20% loss per consumer
 with the launcher's `GST_PLUGIN_PATH` for gst-plugins-rs) the shipped SDK,
 remote on the laptop, takes its WEBRTC backend: 720p frames and the real mic
 at 16 kHz (`tests/compat/webrtc.py`); the IPC branch behind the tee still
-gives 10 fps. On the mock in the build image webrtcsink fails ("Failed to
+gives 10 fps. WebRTC is optional: if the full pipeline won't start (no
+gst-plugins-rs on `GST_PLUGIN_PATH`, no mic) it is rebuilt as the camera
+socket alone, logged; webrtcsink's own late errors (:8443 taken) leave the
+camera branch running. Both checked: on the robot without
+`GST_PLUGIN_PATH` the camera still serves, and on the mock with :8443 held.
+Opus FEC checked in webrtcsink's session dump on the robot: `inband-fec=TRUE`,
+`packet-loss-percentage=20`, next to the v4l2 H264 encoder. On the mock in
+the build image webrtcsink fails ("Failed to
 request pad from webrtcbin"): the image's stock GStreamer with the laptop's
 gst-plugins-rs build, not a setup to test WebRTC on. Not yet: the client's
 audio to the speaker (the SDK logs "No OPUS sink pad found on webrtcbin"),

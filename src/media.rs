@@ -58,8 +58,13 @@ impl Media {
         media
     }
 
+    /// With WebRTC if it starts, else the camera socket alone: a missing
+    /// plugin, mic or busy :8443 must not take the local camera with it.
     fn open(&self) -> Result<(), glib::BoolError> {
-        let sender = Sender::start(self.mock)?;
+        let sender = Sender::start(self.mock, true).or_else(|e| {
+            eprintln!("media: no WebRTC ({e}), camera socket only");
+            Sender::start(self.mock, false)
+        })?;
         crate::graph::add("media", &sender.pipeline);
         *self.sender.borrow_mut() = Some(sender);
         Ok(())
@@ -122,8 +127,11 @@ fn filter(name: &str, caps: gst::Caps) -> gst::Element {
 /// webrtcsink with media_server's settings: its own signalling server on
 /// :8443 (where the SDK's webrtcsrc looks for `name=reachymini`), Opus with
 /// in-band FEC for each consumer.
-fn webrtcsink(mock: bool) -> gst::Element {
-    let sink = make("webrtcsink", "webrtc");
+fn webrtcsink(mock: bool) -> Result<gst::Element, glib::BoolError> {
+    // From gst-plugins-rs: found only when GST_PLUGIN_PATH points at it.
+    let sink = gst::ElementFactory::make("webrtcsink")
+        .name("webrtc")
+        .build()?;
     sink.set_property(
         "meta",
         gst::Structure::builder("meta")
@@ -144,16 +152,16 @@ fn webrtcsink(mock: bool) -> gst::Element {
         // Keep webrtcsink's own setup (its congestion-controlled bitrate).
         Some(false.to_value())
     });
-    sink
+    Ok(sink)
 }
 
 impl Sender {
-    /// The robot's camera and mic, or test sources with `mock`.
-    pub fn start(mock: bool) -> Result<Sender, glib::BoolError> {
+    /// The robot's camera and mic, or test sources with `mock`; with
+    /// `webrtc` they also go to webrtcsink.
+    pub fn start(mock: bool, webrtc: bool) -> Result<Sender, glib::BoolError> {
         let pipeline = gst::Pipeline::with_name("media");
         // One timeline with the other pipelines (ARCHITECTURE.md).
         pipeline.use_clock(Some(&gst::SystemClock::obtain()));
-        let webrtc = webrtcsink(mock);
 
         // Camera, split to the IPC socket and WebRTC.
         let (camera, camera_caps) = if mock {
@@ -179,68 +187,33 @@ impl Sender {
         let _ = std::fs::remove_file(SOCKET);
         ipc.set_property("socket-path", SOCKET);
         ipc.set_property("async", false);
-        let video_queue = make("queue", "webrtc_video_queue");
-        pipeline.add_many([
-            &camera,
-            &camera_caps,
-            &tee,
-            &ipc_queue,
-            &rate,
-            &ipc,
-            &video_queue,
-            &webrtc,
-        ])?;
+        pipeline.add_many([&camera, &camera_caps, &tee, &ipc_queue, &rate, &ipc])?;
         gst::Element::link_many([&camera, &camera_caps, &tee])?;
         let mut ipc_chain = vec![&tee, &ipc_queue, &rate];
         // unixfdsink needs fd memory. libcamerasrc's dmabufs are; behind the
         // tee the mock's system memory needs media_server's fix: block the
         // allocation query, then convert (a format change, not passthrough)
         // into buffers from unixfdsink's own allocator.
-        let (identity, convert, out_caps) = (
-            make("identity", "ipc_identity"),
-            make("videoconvert", "ipc_convert"),
-            filter(
-                "ipc_caps",
-                gst::Caps::builder("video/x-raw")
-                    .field("format", "YUY2")
-                    .build(),
-            ),
-        );
+        let mock_fix;
         if mock {
+            let identity = make("identity", "ipc_identity");
             identity.set_property("drop-allocation", true);
-            pipeline.add_many([&identity, &convert, &out_caps])?;
-            ipc_chain.extend([&identity, &convert, &out_caps]);
+            let yuy2 = gst::Caps::builder("video/x-raw")
+                .field("format", "YUY2")
+                .build();
+            mock_fix = [
+                identity,
+                make("videoconvert", "ipc_convert"),
+                filter("ipc_caps", yuy2),
+            ];
+            pipeline.add_many(&mock_fix)?;
+            ipc_chain.extend(&mock_fix);
         }
         ipc_chain.push(&ipc);
         gst::Element::link_many(ipc_chain)?;
-        gst::Element::link_many([&tee, &video_queue])?;
-        let video_pad = webrtc.request_pad_simple("video_%u").unwrap();
-        video_queue
-            .static_pad("src")
-            .unwrap()
-            .link(&video_pad)
-            .map_err(|e| glib::bool_error!("{e:?}"))?;
-
-        // Mic: the ReSpeaker's dsnoop device (XMOS does the echo cancelling).
-        let mic = if mock {
-            let src = make("audiotestsrc", "mic");
-            src.set_property("is-live", true);
-            src.set_property("volume", 0.1f64);
-            src
-        } else {
-            let src = make("alsasrc", "mic");
-            src.set_property("device", "reachymini_audio_src");
-            src
-        };
-        let audio_queue = make("queue", "webrtc_audio_queue");
-        pipeline.add_many([&mic, &audio_queue])?;
-        mic.link(&audio_queue)?;
-        let audio_pad = webrtc.request_pad_simple("audio_%u").unwrap();
-        audio_queue
-            .static_pad("src")
-            .unwrap()
-            .link(&audio_pad)
-            .map_err(|e| glib::bool_error!("{e:?}"))?;
+        if webrtc {
+            Self::add_webrtc(&pipeline, &tee, mock)?;
+        }
 
         let watch = pipeline
             .bus()
@@ -256,14 +229,62 @@ impl Sender {
                 glib::ControlFlow::Continue
             })
             .expect("bus watch");
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|_| glib::bool_error!("media pipeline won't start"))?;
+        if pipeline.set_state(gst::State::Playing).is_err() {
+            // Free the devices it opened (libcamera) for the fallback.
+            let _ = pipeline.set_state(gst::State::Null);
+            return Err(glib::bool_error!("media pipeline won't start"));
+        }
         RUNNING.store(true, Ordering::Relaxed);
         Ok(Sender {
             pipeline,
             _watch: watch,
         })
+    }
+}
+
+impl Sender {
+    /// The WebRTC branch: the camera tee's second branch and the mic, into
+    /// webrtcsink. Errs when an element is missing (no plugin, no mic).
+    fn add_webrtc(
+        pipeline: &gst::Pipeline,
+        tee: &gst::Element,
+        mock: bool,
+    ) -> Result<(), glib::BoolError> {
+        let webrtc = webrtcsink(mock)?;
+        let video_queue = make("queue", "webrtc_video_queue");
+        pipeline.add_many([&webrtc, &video_queue])?;
+        gst::Element::link_many([tee, &video_queue])?;
+        let video_pad = webrtc.request_pad_simple("video_%u").unwrap();
+        video_queue
+            .static_pad("src")
+            .unwrap()
+            .link(&video_pad)
+            .map_err(|e| glib::bool_error!("{e:?}"))?;
+
+        // Mic: the ReSpeaker's dsnoop device (XMOS does the echo cancelling).
+        let mic = if mock {
+            let src = gst::ElementFactory::make("audiotestsrc")
+                .name("mic")
+                .build()?;
+            src.set_property("is-live", true);
+            src.set_property("volume", 0.1f64);
+            src
+        } else {
+            let src = gst::ElementFactory::make("alsasrc").name("mic").build()?;
+            src.set_property("device", "reachymini_audio_src");
+            src
+        };
+        let audio_queue = make("queue", "webrtc_audio_queue");
+        pipeline.add_many([&mic, &audio_queue])?;
+        mic.link(&audio_queue)?;
+        let audio_pad = webrtc.request_pad_simple("audio_%u").unwrap();
+        audio_queue
+            .static_pad("src")
+            .unwrap()
+            .link(&audio_pad)
+            .map_err(|e| glib::bool_error!("{e:?}"))?;
+
+        Ok(())
     }
 }
 
