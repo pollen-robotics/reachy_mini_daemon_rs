@@ -90,11 +90,8 @@ pub struct Speaker {
 /// `speaker_eq_gains` from the daemon config, as startup_app_config reads
 /// it: 10 finite gains in equalizer-10bands' [-24, 12] dB, else the default.
 fn eq_gains() -> [f64; 10] {
-    let path = glib::home_dir().join(".config/reachy_mini/daemon_config.json");
-    std::fs::read_to_string(path)
+    serde_json::from_value::<[f64; 10]>(crate::config::daemon_config("speaker_eq_gains"))
         .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| serde_json::from_value::<[f64; 10]>(v["speaker_eq_gains"].clone()).ok())
         .filter(|g| g.iter().all(|x| (-24.0..=12.0).contains(x)))
         .unwrap_or(DEFAULT_EQ)
 }

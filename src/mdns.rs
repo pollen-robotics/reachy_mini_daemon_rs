@@ -19,7 +19,7 @@ const COLLISION_ERROR: &str = "org.freedesktop.Avahi.CollisionError";
 
 /// The persisted rename (utils/robot_name.py), else `--robot-name`'s default.
 pub fn robot_name() -> String {
-    std::fs::read_to_string(glib::home_dir().join(".config/reachy_mini/robot_name.json"))
+    std::fs::read_to_string(crate::config::robot_name_path())
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v["name"].as_str().map(str::to_owned))

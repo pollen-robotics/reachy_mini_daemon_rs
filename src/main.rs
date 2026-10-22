@@ -9,6 +9,7 @@
 //! mockbus), for clients without a robot.
 
 mod channel;
+mod config;
 mod graph;
 mod guard;
 mod mdns;

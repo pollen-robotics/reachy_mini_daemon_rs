@@ -94,12 +94,7 @@ fn valid_url(url: &str) -> bool {
 
 /// startup_app_config's `turn_enabled`; on unless set to false.
 fn enabled() -> bool {
-    let path = glib::user_config_dir().join("reachy_mini/daemon_config.json");
-    let config: serde_json::Value = std::fs::read(path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
-    config["turn_enabled"].as_bool() != Some(false)
+    crate::config::daemon_config("turn_enabled").as_bool() != Some(false)
 }
 
 /// hf_auth's credential store, beside huggingface_hub's token file.
