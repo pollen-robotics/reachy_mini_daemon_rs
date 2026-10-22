@@ -512,6 +512,16 @@ first-wake-up writes, JSON-RPC (sidecar). The typed
 cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both
 daemons: 30.2 Hz of pose frames, goto_target completed after 0.52 s.
+
+TURN (`src/turn.rs`), as webrtc_utils.TurnCredentials: Cloudflare
+credentials from `REACHY_TURN_URL` (default the fastrtc/turn-service Space,
+HTTPS only, `REACHY_TURN_TTL` 600 s), fetched with a `soup::Session` on the
+main loop at half their TTL, 30 s after a failure. consumer-added adds the
+last set with `add-turn-server`, so a slow proxy never delays an offer. The
+token is hf_auth's credential store, read only: refreshing a device-code
+login stays Python's (the sidecar's later). `turn_enabled: false` in
+daemon_config.json turns it off. On the robot: 6 Cloudflare servers, and
+the offer carries `typ relay` candidates.
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose

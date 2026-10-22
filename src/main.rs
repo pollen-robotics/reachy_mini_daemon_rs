@@ -21,6 +21,7 @@ mod rest;
 mod sdk;
 mod sounds;
 mod speaker;
+mod turn;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -146,6 +147,7 @@ fn main() {
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
+    turn::start();
     // No avahi (a laptop container) only costs discovery.
     let _mdns = mdns::publish(a.port, wireless)
         .inspect_err(|e| eprintln!("mDNS: not published: {e}"))

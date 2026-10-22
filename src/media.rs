@@ -199,6 +199,7 @@ fn on_consumers(
         let webrtcbin: gst::Element = args[2].get().ok()?;
         webrtcbin.set_property("latency", RX_JITTER_LATENCY_MS);
         crate::channel::added(&peer, &webrtcbin);
+        crate::turn::add_to(&webrtcbin);
         let mut i = 0i32;
         while let Some(t) = webrtcbin.emit_by_name::<Option<glib::Object>>("get-transceiver", &[&i])
         {
