@@ -12,7 +12,7 @@
 //!
 //! The REST routes read the latest measurement from the taps' last sample.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gst::prelude::*;
@@ -49,6 +49,8 @@ pub struct Motors {
     pose: gst::Element,
     /// The move feeding the mixer, and what to do when it ends.
     running: RefCell<Option<(gst::Bin, OnEnd)>>,
+    /// The running move was cut short by stop().
+    stopped: Cell<bool>,
 }
 
 pub fn make(factory: &str, name: &str) -> gst::Element {
@@ -152,6 +154,7 @@ impl Motors {
             joints,
             pose,
             running: RefCell::default(),
+            stopped: Cell::default(),
         }
     }
 
@@ -225,11 +228,33 @@ impl Motors {
         src.link(&self.mix.static_pad("move").unwrap()).unwrap();
         bin.sync_state_with_parent().unwrap();
         *self.running.borrow_mut() = Some((bin, on_end));
+        self.stopped.set(false);
         // The diagram with the move bin, once its caps are negotiated.
         let (pipeline, sounds) = (self.pipeline.clone(), self.speaker.sounds());
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
             crate::graph::dump(&pipeline, &sounds());
         });
+    }
+
+    /// stop_move: cuts the running move where it is. reachymix holds its last
+    /// value and posts move-ended (reason "unlinked"), which ends it as usual.
+    /// False if no move runs.
+    pub fn stop(&self) -> bool {
+        let Some(bin) = self.running.borrow().as_ref().map(|(b, _)| b.clone()) else {
+            return false;
+        };
+        self.stopped.set(true);
+        // Stopped first: an unlinked source pushing would error the pipeline.
+        let _ = bin.set_state(gst::State::Null);
+        if let Some(src) = bin.static_pad("src") {
+            let _ = src.unlink(&self.mix.static_pad("move").unwrap());
+        }
+        true
+    }
+
+    /// The move that just ended was stopped, not played out.
+    pub fn stopped(&self) -> bool {
+        self.stopped.get()
     }
 
     /// On reachymix-move-ended: drops the finished move, returns what to run.

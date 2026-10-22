@@ -135,5 +135,20 @@ done = ask(
 assert done == {"status": "ok", "command": "goto_target", "completed": True}, done
 print(f"goto_target completed after {time.monotonic() - t0:.2f} s")
 
+# stop_move cuts a running goto; the goto still answers.
+seen = len(replies)
+send({"type": "goto_target", "head": head, "duration": 3.0})
+pump(0.5)
+assert ask({"type": "get_state"}, match=lambda r: "state" in r)["state"]["is_move_running"]
+stop = ask({"type": "stop_move"}, match=lambda r: r.get("command") == "stop_move")
+assert stop == {"status": "ok", "command": "stop_move", "stopped": True}, stop
+pump(0.3)
+gotos = [r for r in replies[seen:] if r.get("command") == "goto_target"]
+assert gotos and gotos[0].get("completed"), f"goto never answered: {replies[seen:]}"
+assert not ask({"type": "get_state"}, match=lambda r: "state" in r)["state"]["is_move_running"]
+again = ask({"type": "stop_move"}, match=lambda r: r.get("command") == "stop_move")
+assert again["stopped"] is False, again
+print("stop_move: cut a 3 s goto after 0.5 s")
+
 pipeline.set_state(Gst.State.NULL)
 print("OK")

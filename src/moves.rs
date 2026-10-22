@@ -211,7 +211,8 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
         json,
         at,
         Box::new(move |m| {
-            if !torque_off {
+            // A stopped goto_sleep leaves the head where it is, held.
+            if !torque_off || m.stopped() {
                 return done(m, None);
             }
             when_settled(m, move |m| {

@@ -114,6 +114,7 @@ pub enum Message {
         move_name: String,
         dataset_name: Option<String>,
     },
+    StopMove,
     ClearIncomingAudio,
     SetMotorMode {
         mode: String,

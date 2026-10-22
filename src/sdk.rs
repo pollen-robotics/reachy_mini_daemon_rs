@@ -262,6 +262,18 @@ fn dispatch(
                 Err((_, why)) => reply(json!({"command": kind, "status": "error", "error": why})),
             };
         }
+        Message::StopMove => {
+            // The move's sound goes with it.
+            let stopped = motors.stop();
+            if stopped {
+                motors.speaker.stop();
+            }
+            let mut r = json!({"status": "ok", "command": kind, "stopped": stopped});
+            if !stopped {
+                r["info"] = "no active move".into();
+            }
+            return reply(r);
+        }
         Message::ClearIncomingAudio => media.clear_incoming_audio(),
         Message::SetMotorMode { mode } => {
             return reply(match serde_json::from_value(Value::from(mode.as_str())) {
