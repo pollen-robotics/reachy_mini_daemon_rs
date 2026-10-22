@@ -8,10 +8,10 @@
 //! `--mock-bus` runs the motor pipeline on a simulated bus (gstreachymini's
 //! mockbus), for clients without a robot.
 
-mod camera;
 mod graph;
 mod guard;
 mod mdns;
+mod media;
 mod motors;
 mod moves;
 mod protocol;
@@ -89,7 +89,7 @@ fn main() {
     ));
     let main_loop = glib::MainLoop::new(None, false);
     // No camera only costs media: the motors and the API run without it.
-    let media = camera::Media::start(a.mock_bus);
+    let media = media::Media::start(a.mock_bus);
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.

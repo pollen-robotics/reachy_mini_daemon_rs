@@ -172,7 +172,7 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
     if let Some((n, c)) = OTHERS
         .with_borrow(|o| {
             o.iter()
-                .find(|(name, _)| *name == "camera")
+                .find(|(name, _)| *name == "media")
                 .map(|(_, p)| p.clone())
         })
         .and_then(|camera| anchor(&camera, "ipc", None))

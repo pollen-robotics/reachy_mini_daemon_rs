@@ -498,6 +498,21 @@ IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 bridge + `tracking-aim/weight`, `set_head_tracking`/`get_tracked_face`;
 `automatic-body-yaw` on `reachyik`.
 
+WebRTC, first step (2026-10-22, `src/media.rs`): the camera pipeline became
+media_server's sender pipeline: the camera `tee`s to the IPC branch and to
+`webrtcsink` (`video-caps=video/x-h264` on the robot: v4l2h264enc), the mic
+(`alsasrc device=reachymini_audio_src`) feeds it too; `run-signalling-server`
+on :8443, `meta name=reachymini`, Opus `inband-fec` + 20% loss per consumer
+(`encoder-setup`). release/acquire stop and rebuild it all. On the robot (run
+with the launcher's `GST_PLUGIN_PATH` for gst-plugins-rs) the shipped SDK,
+remote on the laptop, takes its WEBRTC backend: 720p frames and the real mic
+at 16 kHz (`tests/compat/webrtc.py`); the IPC branch behind the tee still
+gives 10 fps. On the mock in the build image webrtcsink fails ("Failed to
+request pad from webrtcbin"): the image's stock GStreamer with the laptop's
+gst-plugins-rs build, not a setup to test WebRTC on. Not yet: the client's
+audio to the speaker (the SDK logs "No OPUS sink pad found on webrtcbin"),
+the data and pose channels, TURN, the central relay.
+
 Sound routes (2026-10-21, `src/sounds.rs`): `play_sound` resolves `file`
 as routers/media.py does (an upload's name, a path on the robot, an asset
 name) and plays it through the speaker 150 ms ahead, stopping what plays;

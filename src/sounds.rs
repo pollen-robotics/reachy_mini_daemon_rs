@@ -176,15 +176,15 @@ const OK: Status = Status { status: "ok" };
 #[utoipa::path(get, path = "/api/media/status", responses((status = 200, body = MediaStatus)))]
 fn media_status() -> MediaStatus {
     MediaStatus {
-        available: crate::camera::running(),
-        released: crate::camera::released(),
-        no_media: !crate::camera::available(),
+        available: crate::media::running(),
+        released: crate::media::released(),
+        no_media: !crate::media::available(),
     }
 }
 
 /// Release camera and audio hardware for direct client access.
 #[utoipa::path(post, path = "/api/media/release", responses((status = 200, body = Status)))]
-fn release_media(media: &crate::camera::Media) -> Status {
+fn release_media(media: &crate::media::Media) -> Status {
     media.release();
     OK
 }
@@ -195,7 +195,7 @@ fn release_media(media: &crate::camera::Media) -> Status {
     path = "/api/media/acquire",
     responses((status = 200, body = Status), (status = 500, body = HttpError))
 )]
-fn acquire_media(msg: &soup::ServerMessage, media: &crate::camera::Media) {
+fn acquire_media(msg: &soup::ServerMessage, media: &crate::media::Media) {
     match media.acquire() {
         Ok(()) => reply(msg, 200, &OK),
         // Python answered ok regardless.
@@ -345,7 +345,7 @@ fn upload_sound(msg: &soup::ServerMessage) {
 }
 
 /// Adds the routes to `server`.
-pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<crate::camera::Media>) {
+pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<crate::media::Media>) {
     let m = media.clone();
     route(server, "POST", "/api/media/release", move |msg, _| {
         reply(msg, 200, &release_media(&m))

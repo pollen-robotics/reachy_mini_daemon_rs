@@ -73,10 +73,10 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
         mockup_sim_enabled: false,
         // Without it the SDK skips media; with it, apps on the robot read the
         // camera socket (WebRTC for remote ones: phase 2).
-        no_media: !crate::camera::available(),
-        media_released: crate::camera::released(),
-        camera_specs_name: if crate::camera::available() {
-            crate::camera::SPECS_NAME.into()
+        no_media: !crate::media::available(),
+        media_released: crate::media::released(),
+        camera_specs_name: if crate::media::available() {
+            crate::media::SPECS_NAME.into()
         } else {
             String::new()
         },
