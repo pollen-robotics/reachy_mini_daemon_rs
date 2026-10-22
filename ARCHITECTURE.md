@@ -571,6 +571,34 @@ Lite and desktop OS after that.
   `scripts/trace_summary.py`), then SDK examples, TS harness, apps,
   `systemctl stop` lowers the head gently.
 
+## Resource use vs the Python daemon
+
+Wireless (CM4), 2026-10-22, same robot, same hour. Each daemon measured 30 s
+after start, 60 s per scenario: process CPU from `/proc/<pid>/stat`, RSS and
+PSS from `smaps_rollup`, system busy from `/proc/stat`. Loads from the laptop:
+a raw `/ws/sdk` client sending `set_target` at 50 Hz (±10° yaw sine) and
+reading every broadcast; the shipped SDK's WebRTC backend pulling frames and
+audio.
+
+| Load | Daemon | CPU (1 core) | RSS | PSS | Threads | System busy (4 cores) |
+|---|---|---|---|---|---|---|
+| idle | Python | 35.9% | 184 MB | 172 MB | 32 | 12.1% |
+| idle | Rust | 16.0% | 47 MB | 40 MB | 20 | 8.1% |
+| SDK 50 Hz control | Python | 53.9% | 185 MB | 173 MB | 32 | 15.6% |
+| SDK 50 Hz control | Rust | 24.0% | 47 MB | 40 MB | 20 | 12.9% |
+| WebRTC viewer | Python | 135.8% | 207 MB | 190 MB | 56 | 37.3% |
+| WebRTC viewer | Rust | 84.3% | 64 MB | 53 MB | 37 | 24.9% |
+
+Startup to `/api/daemon/status` answering 200: Rust 0.34 s, Python 9.6 s
+(`systemctl start`, backend running at the same time).
+
+Caveats: Python also runs the central relay, the apps manager, the IMU and
+the hardware-error check, which Rust doesn't have yet (phases 3-4); the
+sidecar will add some of Python's memory back. Python broadcast ~150
+messages/s to the control client, Rust ~100 (joints + head pose). Idle CPU
+includes the camera pipeline in both; libcamera's own threads are ~5.6% of
+Rust's.
+
 ## Open risks
 
 - `clocksync sync-to-first` on 1.26; `unixfdsrc` running-time alignment with
