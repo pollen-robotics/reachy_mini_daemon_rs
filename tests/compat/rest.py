@@ -101,6 +101,15 @@ if python_spec.exists():
     theirs = {(p, m) for p, ops in json.loads(python_spec.read_text())["paths"].items() for m in ops}
     assert ours <= theirs, ours - theirs
     print(f"/openapi.json: {len(ours)} of Python's {len(theirs)} operations")
+# The journal, as the apps' log view gets it (Python also sends "" as a keepalive).
+lines = []
+with connect(f"ws://{host}:{port}/logs/ws/daemon", open_timeout=5) as ws:
+    while len(lines) < 20:
+        text = ws.recv(timeout=5)
+        if text:
+            lines.append(text)
+assert all(line[:2] == "20" for line in lines), lines[:3]
+print(f"/logs/ws/daemon: {len(lines)} lines, last {lines[-1][:60]!r}")
 with urllib.request.urlopen(base + "/docs", timeout=5) as r:
     assert b"swagger-ui" in r.read()
 print("OK")

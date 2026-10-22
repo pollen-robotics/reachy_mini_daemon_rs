@@ -12,6 +12,7 @@ mod channel;
 mod config;
 mod graph;
 mod guard;
+mod logs;
 mod mdns;
 mod media;
 mod motors;
@@ -147,6 +148,7 @@ fn main() {
     moves::register(&server, motors.clone());
     sounds::register(&server, motors.clone(), media.clone());
     volume::register(&server, motors.clone());
+    logs::register(&server);
     volume::init();
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())

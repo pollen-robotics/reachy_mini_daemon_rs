@@ -508,12 +508,16 @@ unlinked: reachymix holds its last value and posts move-ended, so it ends
 like any move; a stopped goto_sleep keeps the torque on), the settings
 (robot name, re-published on mDNS at once; hardware id; first wake-up;
 the telemetry choice, stored though this daemon sends no telemetry), all
-in the Python daemon's files (`src/config.rs`), the volumes (below).
+in the Python daemon's files (`src/config.rs`), the volumes (below),
+subscribe_logs/unsubscribe_logs (`src/logs.rs`: one `journalctl -u
+reachy-mini-daemon -b -f -n 100 --output short-iso` per follower, a gio
+subprocess read on the main loop, killed when the peer unsubscribes or
+leaves; `/logs/ws/daemon` is the same follower).
 Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,
 which leaves a JS SDK call waiting for its timeout. Not yet: uploads,
-cancel_*, logs, audio config, JSON-RPC (sidecar). The typed
+cancel_*, audio config, JSON-RPC (sidecar). The typed
 `gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
 cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both

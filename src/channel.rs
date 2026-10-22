@@ -111,12 +111,14 @@ pub fn removed(peer: &str) {
     let peer = peer.to_owned();
     glib::MainContext::default().invoke(move || {
         PEERS.with_borrow_mut(|peers| peers.remove(&peer));
+        crate::logs::unsubscribe(&peer);
     });
 }
 
 /// The media pipeline went down: its consumers with it. Main loop.
 pub fn forget_all() {
     PEERS.with_borrow_mut(|peers| peers.clear());
+    crate::logs::unsubscribe_all();
 }
 
 fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {

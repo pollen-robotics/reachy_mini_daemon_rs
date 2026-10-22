@@ -163,6 +163,20 @@ for get, put in (("get_volume", "set_volume"), ("get_microphone_volume", "set_mi
     assert "error" in over, over
     print(f"{get}: {vol['volume']}")
 
+# The journal: no ack, lines (the last 100 at once), none after unsubscribing.
+seen = len(replies)
+send({"type": "subscribe_logs"})
+pump(3.0)
+logs = [r for r in replies[seen:] if r.get("type") == "log_line"]
+assert len(logs) >= 20 and all(r["timestamp"][:2] == "20" for r in logs), replies[seen:][:3]
+assert not [r for r in replies[seen:] if r.get("type") not in ("log_line",)], replies[seen:][-3:]
+send({"type": "unsubscribe_logs"})
+pump(0.5)
+n = len(replies)
+pump(1.5)
+assert not [r for r in replies[n:] if r.get("type") == "log_line"], "lines after unsubscribe"
+print(f"subscribe_logs: {len(logs)} lines, last {logs[-1]['line'][:50]!r}")
+
 # stop_move cuts a running goto; the goto still answers.
 seen = len(replies)
 send({"type": "goto_target", "head": head, "duration": 3.0})

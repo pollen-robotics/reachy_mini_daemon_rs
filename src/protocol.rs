@@ -146,6 +146,8 @@ pub enum Message {
         enabled: bool,
     },
     GetImu,
+    SubscribeLogs,
+    UnsubscribeLogs,
     SubscribePose,
     UnsubscribePose,
 }

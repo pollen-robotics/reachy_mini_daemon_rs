@@ -18,7 +18,7 @@ use crate::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
 use crate::volume::{self, Device};
-use crate::{channel, config, mdns, sounds};
+use crate::{channel, config, logs, mdns, sounds};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -393,6 +393,17 @@ fn dispatch(
             let status = if enabled { "unavailable" } else { "ok" };
             return reply(json!({"status": status, "command": kind, "enabled": false}));
         }
+        // Lines, or a log_stream_error, and no ack (as Python).
+        Message::SubscribeLogs => {
+            return match peer {
+                Some(peer) => logs::subscribe(peer, reply),
+                None => reply(json!({
+                    "type": "log_stream_error",
+                    "error": "subscribe_logs requires a peer-aware transport",
+                })),
+            };
+        }
+        Message::UnsubscribeLogs => return peer.into_iter().for_each(logs::unsubscribe),
         Message::SubscribePose | Message::UnsubscribePose => {
             if let Some(peer) = peer {
                 channel::subscribe_pose(motors, peer, matches!(msg, Message::SubscribePose));
