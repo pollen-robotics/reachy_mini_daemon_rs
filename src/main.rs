@@ -23,6 +23,7 @@ mod sdk;
 mod sounds;
 mod speaker;
 mod turn;
+mod volume;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -145,6 +146,8 @@ fn main() {
     rest::register(&server, motors.clone(), wireless);
     moves::register(&server, motors.clone());
     sounds::register(&server, motors.clone(), media.clone());
+    volume::register(&server, motors.clone());
+    volume::init();
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));

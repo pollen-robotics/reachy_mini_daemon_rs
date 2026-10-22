@@ -131,6 +131,16 @@ pub enum Message {
         #[serde(default = "yes")]
         is_completed: bool,
     },
+    GetVolume,
+    SetVolume {
+        #[serde(deserialize_with = "percent")]
+        volume: u8,
+    },
+    GetMicrophoneVolume,
+    SetMicrophoneVolume {
+        #[serde(deserialize_with = "percent")]
+        volume: u8,
+    },
     GetTelemetry,
     SetTelemetry {
         enabled: bool,
@@ -138,6 +148,15 @@ pub enum Message {
     GetImu,
     SubscribePose,
     UnsubscribePose,
+}
+
+/// 0-100, else the command fails to parse (Python's ge/le).
+fn percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
+    let v = u8::deserialize(d)?;
+    if v > 100 {
+        return Err(serde::de::Error::custom(format!("volume {v} is over 100")));
+    }
+    Ok(v)
 }
 
 fn yes() -> bool {
@@ -230,5 +249,15 @@ mod tests {
         }
         // Every variant shows up in what the SDK sends.
         assert_eq!(types.len(), 15, "{types:?}");
+    }
+
+    #[test]
+    fn volumes_over_100_are_refused() {
+        let parse = |v: u32| {
+            serde_json::from_str::<Message>(&format!(r#"{{"type": "set_volume", "volume": {v}}}"#))
+        };
+        assert!(matches!(parse(100), Ok(Message::SetVolume { volume: 100 })));
+        assert!(parse(101).is_err());
+        assert!(parse(300).is_err());
     }
 }

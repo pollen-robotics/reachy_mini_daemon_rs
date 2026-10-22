@@ -305,6 +305,7 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
     let spec = ApiDoc::openapi()
         .merge_from(crate::moves::MoveApi::openapi())
         .merge_from(crate::sounds::SoundApi::openapi())
+        .merge_from(crate::volume::VolumeApi::openapi())
         .to_json()
         .expect("plain data");
     get(

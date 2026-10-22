@@ -508,11 +508,12 @@ unlinked: reachymix holds its last value and posts move-ended, so it ends
 like any move; a stopped goto_sleep keeps the torque on), the settings
 (robot name, re-published on mDNS at once; hardware id; first wake-up;
 the telemetry choice, stored though this daemon sends no telemetry), all
-in the Python daemon's files (`src/config.rs`). Anything else, and a
+in the Python daemon's files (`src/config.rs`), the volumes (below).
+Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,
 which leaves a JS SDK call waiting for its timeout. Not yet: uploads,
-cancel_*, logs, volume, audio config, JSON-RPC (sidecar). The typed
+cancel_*, logs, audio config, JSON-RPC (sidecar). The typed
 `gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
 cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both
@@ -527,6 +528,17 @@ token is hf_auth's credential store, read only: refreshing a device-code
 login stays Python's (the sidecar's later). `turn_enabled: false` in
 daemon_config.json turns it off. On the robot: 6 Cloudflare servers, and
 the offer carries `typ relay` candidates.
+
+Volume (`src/volume.rs`), moved up from phase 5 because the data channel
+needs it: the card found in /proc/asound/cards, its playback/capture
+controls from `amixer scontents`, read and set with `amixer` as
+volume_control_linux's ALSA backend does (no GStreamer element drives a
+hardware mixer), as `gio::Subprocess`es so the main loop never waits. At
+start the index-1 controls go to 100%, as Python's init. Routes
+`/api/volume/{current,set}` and `/api/volume/microphone/{current,set}`
+(set plays impatient1 as Python), and the four data-channel commands; a
+volume over 100 fails to parse, as Python's ge/le. Same values as the
+Python daemon on the robot (speaker 62, mic 100).
 ### Phase 3: state extras + tracking
 IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose

@@ -152,6 +152,17 @@ same = ask({"type": "set_telemetry", "enabled": tele["enabled"]})
 assert same == {**tele, "command": "set_telemetry"}, same
 print(f"settings: name {name!r}, hardware id {hw['hardware_id']}, first wake-up {woke['is_completed']}, telemetry {tele['enabled']}")
 
+# Volumes, written back unchanged.
+for get, put in (("get_volume", "set_volume"), ("get_microphone_volume", "set_microphone_volume")):
+    vol = ask({"type": get})
+    assert vol["command"] == get and 0 <= vol["volume"] <= 100, vol
+    over = ask({"type": put, "volume": 101})
+    # Written back before judging: a daemon that took 101 changed the robot.
+    same = ask({"type": put, "volume": vol["volume"]})
+    assert same == {"status": "ok", "command": put, "volume": vol["volume"]}, same
+    assert "error" in over, over
+    print(f"{get}: {vol['volume']}")
+
 # stop_move cuts a running goto; the goto still answers.
 seen = len(replies)
 send({"type": "goto_target", "head": head, "duration": 3.0})

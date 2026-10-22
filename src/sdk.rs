@@ -17,6 +17,7 @@ use crate::moves::{self, Move};
 use crate::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
+use crate::volume::{self, Device};
 use crate::{channel, config, mdns, sounds};
 
 thread_local! {
@@ -161,6 +162,22 @@ fn telemetry(command: &str, status: &str) -> Value {
         "enabled": enabled,
         "disabled_by_env": config::telemetry_disabled_by_env(),
     })
+}
+
+/// get/set_volume and the microphone's: replied once amixer is done. A
+/// volume that can't be read is -1, as Python's.
+fn volume_reply(device: Device, to: Option<u8>, kind: &str, reply: Reply) {
+    let kind = kind.to_owned();
+    glib::MainContext::default().spawn_local(async move {
+        let current = || async { volume::get(device).await.map_or(-1, i32::from) };
+        reply(match to {
+            None => json!({"command": kind, "volume": current().await}),
+            Some(v) if volume::set(device, v).await => {
+                json!({"status": "ok", "command": kind, "volume": v})
+            }
+            Some(_) => json!({"status": "error", "command": kind, "volume": current().await}),
+        })
+    });
 }
 
 /// Plays `what`, replying once it's over (the JS SDK awaits `completed`).
@@ -338,6 +355,14 @@ fn dispatch(
                     }
                 },
             );
+        }
+        Message::GetVolume => return volume_reply(Device::Speaker, None, kind, reply),
+        Message::SetVolume { volume } => {
+            return volume_reply(Device::Speaker, Some(volume), kind, reply);
+        }
+        Message::GetMicrophoneVolume => return volume_reply(Device::Mic, None, kind, reply),
+        Message::SetMicrophoneVolume { volume } => {
+            return volume_reply(Device::Mic, Some(volume), kind, reply);
         }
         // The choice only: this daemon sends no telemetry.
         Message::GetTelemetry => return reply(telemetry(kind, "ok")),
