@@ -30,6 +30,7 @@ const CHUNK_CHARS: usize = 4096;
 
 struct Peer {
     webrtcbin: gst::Element,
+    data: WebRTCDataChannel,
     pose: Option<WebRTCDataChannel>,
     subscribed: bool,
 }
@@ -99,11 +100,18 @@ pub fn added(peer: &str, webrtcbin: &gst::Element) {
     glib::MainContext::default().invoke(move || {
         let p = Peer {
             webrtcbin,
+            data,
             pose: None,
             subscribed: false,
         };
         PEERS.with_borrow_mut(|peers| peers.insert(peer, p));
     });
+}
+
+/// To every peer's data channel (broadcast_to_all_clients' WebRTC half).
+/// Main loop.
+pub fn broadcast(message: &str) {
+    PEERS.with_borrow(|peers| peers.values().for_each(|p| send(&p.data, message)));
 }
 
 /// consumer-removed, on webrtcsink's thread.

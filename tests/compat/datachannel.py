@@ -7,9 +7,13 @@ Run with reachy_mini's venv and gst-plugins-rs on GST_PLUGIN_PATH:
     GST_PLUGIN_PATH=... <reachy_mini>/.venv/bin/python -I tests/compat/datachannel.py [host]
 """
 
+import base64
+import gzip
+import io
 import json
 import sys
 import time
+import wave
 
 import gi
 
@@ -176,6 +180,67 @@ n = len(replies)
 pump(1.5)
 assert not [r for r in replies[n:] if r.get("type") == "log_line"], "lines after unsubscribe"
 print(f"subscribe_logs: {len(logs)} lines, last {logs[-1]['line'][:50]!r}")
+
+# Uploads: a 2 s move holding the present pose, gzip+base64 in 12 KB chunks
+# as the JS SDK sends it; a silent WAV for the audio path.
+def upload(kind, upload_id, payload, **start):
+    chunks = [payload[i : i + 12 * 1024] for i in range(0, len(payload), 12 * 1024)] or [""]
+    send({"type": f"upload_{kind}_start", "upload_id": upload_id, "total_chunks": len(chunks), **start})
+    for i, c in enumerate(chunks):
+        send({"type": f"upload_{kind}_chunk", "upload_id": upload_id, "chunk_index": i, "chunk": c})
+    send({"type": f"upload_{kind}_finish", "upload_id": upload_id})
+
+
+def event(kind, upload_id, key, timeout=6.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for r in replies:
+            if r.get("type") == kind and r.get("upload_id") == upload_id and key in r:
+                return r
+        pump(0.02)
+    raise AssertionError(f"no {kind} {key} for {upload_id}: {[r for r in replies if r.get('upload_id') == upload_id]}")
+
+
+frame = {"head": state["head_pose"], "antennas": state["antennas"], "body_yaw": state["body_yaw"]}
+move = {"description": "compat", "time": [i / 50 for i in range(101)], "set_target_data": [frame] * 101}
+packed = base64.b64encode(gzip.compress(json.dumps(move).encode())).decode()
+rate = 16000
+wav = io.BytesIO()
+with wave.open(wav, "wb") as w:
+    w.setnchannels(1), w.setsampwidth(2), w.setframerate(rate)
+    w.writeframes(b"\0\0" * rate)
+silence = base64.b64encode(wav.getvalue()).decode()
+
+upload("move", "ucompat1", packed, encoding="gzip+base64")
+pump(0.3)
+send({"type": "play_uploaded_move", "upload_id": "ucompat1"})
+started = event("play_uploaded_move", "ucompat1", "started")
+assert abs(started["duration_s"] - 2.0) < 0.05 and started["has_audio"] is False, started
+t0 = time.monotonic()
+done = event("play_uploaded_move", "ucompat1", "finished")
+print(f"play_uploaded_move: {started['duration_s']:.2f} s move finished after {time.monotonic() - t0:.2f} s")
+
+upload("move", "ucompat2", json.dumps(move))
+upload("audio", "ucompat2", silence, encoding="wav-base64")
+pump(0.3)
+send({"type": "play_uploaded_move", "upload_id": "ucompat2"})
+assert event("play_uploaded_move", "ucompat2", "started")["has_audio"] is True
+pump(0.5)
+send({"type": "cancel_move", "upload_id": "ucompat2"})
+cancelled = event("play_uploaded_move", "ucompat2", "cancelled")
+assert cancelled["has_audio"] is True, cancelled
+send({"type": "play_uploaded_move", "upload_id": "ucompat2"})
+assert "error" in event("play_uploaded_move", "ucompat2", "error"), "played twice"
+print("play_uploaded_move: json + audio, cancelled; single use")
+
+upload("audio", "ucompat3", silence)
+pump(0.3)
+send({"type": "play_uploaded_audio", "upload_id": "ucompat3"})
+event("play_uploaded_audio", "ucompat3", "started")
+send({"type": "cancel_audio", "upload_id": "ucompat3"})
+send({"type": "play_uploaded_audio", "upload_id": "nope"})
+event("play_uploaded_audio", "nope", "error")
+print("play_uploaded_audio: started, cancelled; unknown id refused")
 
 # stop_move cuts a running goto; the goto still answers.
 seen = len(replies)

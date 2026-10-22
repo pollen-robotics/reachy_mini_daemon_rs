@@ -512,12 +512,20 @@ in the Python daemon's files (`src/config.rs`), the volumes (below),
 subscribe_logs/unsubscribe_logs (`src/logs.rs`: one `journalctl -u
 reachy-mini-daemon -b -f -n 100 --output short-iso` per follower, a gio
 subprocess read on the main loop, killed when the peer unsubscribes or
-leaves; `/logs/ws/daemon` is the same follower).
+leaves; `/logs/ws/daemon` is the same follower), uploads (`src/uploads.rs`:
+move and audio slots by upload_id, in-order chunks, json or gzip+base64
+moves decoded with gio's ZlibDecompressor under a 64 MB cap, audio kept in
+memory rather than a temp file since the speaker plays bytes;
+play_uploaded_move is a recorded move with its sound, `audio_lead_ms`
+delaying the motion rather than clipping the sound; started/finished/
+cancelled/error broadcast to /ws/sdk and every data channel;
+cancel_move/cancel_audio only touch the matching id).
 Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,
-which leaves a JS SDK call waiting for its timeout. Not yet: uploads,
-cancel_*, audio config, JSON-RPC (sidecar). The typed
+which leaves a JS SDK call waiting for its timeout. Not yet: audio config
+(phase 5), preload_dataset (with the dataset download), start_update,
+delete_hf_token and JSON-RPC (the sidecar). The typed
 `gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
 cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both

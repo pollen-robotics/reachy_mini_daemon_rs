@@ -18,7 +18,7 @@ use crate::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
 use crate::volume::{self, Device};
-use crate::{channel, config, logs, mdns, sounds};
+use crate::{channel, config, logs, mdns, sounds, uploads};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -203,6 +203,16 @@ pub fn handle(motors: &Rc<Motors>, media: &Media, text: &[u8], peer: Option<&str
         Err(e) => return reply(json!({"error": format!("Invalid command: {e}")})),
     };
     let kind = value["type"].as_str().unwrap_or_default().to_owned();
+    // Fire-and-forget: answered by broadcasts, if at all.
+    if kind.starts_with("upload_")
+        || kind.starts_with("play_uploaded_")
+        || kind.starts_with("cancel_")
+    {
+        return match serde_json::from_value::<uploads::Command>(value) {
+            Ok(cmd) => uploads::handle(motors, cmd),
+            Err(e) => reply(json!({"error": format!("Invalid command: {e}"), "command": kind})),
+        };
+    }
     match serde_json::from_value::<Message>(value) {
         Ok(msg) => dispatch(motors, media, msg, &kind, peer, reply),
         Err(e) => {

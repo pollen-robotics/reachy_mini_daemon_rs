@@ -70,10 +70,13 @@ pub enum Move<'a> {
     /// A RecordedMove JSON and its sound, heard from its first frame.
     /// `torque_off`: disable the motors once it has played and the head has
     /// settled (goto_sleep).
+    /// `lead`: seconds the sound starts before the motion (play_move's
+    /// audio_lead_s), negative after.
     Recorded {
         json: glib::Bytes,
         sound: Option<glib::Bytes>,
         torque_off: bool,
+        lead: f64,
     },
 }
 
@@ -169,6 +172,10 @@ fn when_settled(motors: &Rc<Motors>, then: impl FnOnce(&Rc<Motors>) + 'static) {
     });
 }
 
+fn seconds(s: f64) -> gst::ClockTime {
+    gst::ClockTime::from_nseconds((s * 1e9) as u64)
+}
+
 /// Plays `what`; `done` runs once it's over, at once if nothing plays.
 pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     if motors.busy() {
@@ -178,9 +185,9 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     if start.len() < 19 {
         return done(motors, Some("no measured position yet".into()));
     }
-    let (legs, json, sound, torque_off) = match what {
+    let (legs, json, sound, torque_off, lead) = match what {
         Move::Goto(g) => match goto(&start, g) {
-            Ok(Some(leg)) => (vec![leg], None, None, false),
+            Ok(Some(leg)) => (vec![leg], None, None, false, 0.0),
             Ok(None) => return done(motors, None),
             Err(e) => return done(motors, Some(e)),
         },
@@ -188,8 +195,15 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
             json,
             sound,
             torque_off,
+            lead,
         } => match glide(&start, &json) {
-            Ok(leg) => (leg.into_iter().collect(), Some(json), sound, torque_off),
+            Ok(leg) => (
+                leg.into_iter().collect(),
+                Some(json),
+                sound,
+                torque_off,
+                lead,
+            ),
             Err(e) => return done(motors, Some(e)),
         },
     };
@@ -197,11 +211,17 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     // at a clock time far enough ahead to be ready by then.
     let at = sound.map(|sound| {
         let speaker = &motors.speaker;
-        let at = speaker.now() + START_MARGIN;
+        // A sound leading the motion delays the motion, not the sound's start.
+        let at = speaker.now() + START_MARGIN + seconds(lead.max(0.0));
         let glide: f64 = legs.iter().map(|l| l.duration).sum();
+        let heard = at + seconds(glide);
         speaker.play(
             sound,
-            at + gst::ClockTime::from_nseconds((glide * 1e9) as u64),
+            if lead >= 0.0 {
+                heard - seconds(lead)
+            } else {
+                heard + seconds(-lead)
+            },
         );
         at
     });
@@ -341,6 +361,7 @@ pub fn wake_up() -> Move<'static> {
         json: glib::Bytes::from_static(WAKE_UP),
         sound: Some(glib::Bytes::from_static(WAKE_UP_SOUND)),
         torque_off: false,
+        lead: 0.0,
     }
 }
 
@@ -353,6 +374,7 @@ pub fn goto_sleep(motors: &Motors) -> Move<'static> {
         // Backend.goto_sleep plays the asset as the head starts down.
         sound: crate::sounds::asset("go_sleep.wav"),
         torque_off: true,
+        lead: 0.0,
     }
 }
 
@@ -374,6 +396,7 @@ pub fn recorded(dataset_name: &str, move_name: &str) -> Result<Move<'static>, (u
         json: glib::Bytes::from_owned(json),
         sound: sound.map(glib::Bytes::from_owned),
         torque_off: false,
+        lead: 0.0,
     })
 }
 

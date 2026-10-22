@@ -24,6 +24,7 @@ mod sdk;
 mod sounds;
 mod speaker;
 mod turn;
+mod uploads;
 mod volume;
 
 use std::rc::Rc;
