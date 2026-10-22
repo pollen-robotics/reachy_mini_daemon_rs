@@ -536,6 +536,15 @@ cancel_move/cancel_audio only touch the matching id and stop only that
 sound; stop_move stops the move's own sound, not others. Finished uploads
 wait at most 4 per kind and 5 min: they're RAM, and /ws/sdk is open to the
 LAN).
+
+Listened on the robot (2026-10-22): sounds from play_sound, a laptop's
+audio over WebRTC on the speaker, and barge-in. The SDK sends through a
+live audiomixer, so audio pushed faster than real time waits on the
+client, not here: the daemon holds only its 300 ms jitter buffer.
+clear_incoming_audio alone therefore cuts nothing audible (8 beeps of 8,
+Python the same); the SDK's clear_player flushes its send queue then calls
+it, and that cut 8 beeps to 3. The robot's mic can't check playback: the
+XMOS echo cancelling removes the speaker from it.
 Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,

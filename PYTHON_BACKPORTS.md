@@ -75,6 +75,14 @@ Fix: 404 with the reason (the Rust daemon does).
 
 ## Cheap wins
 
+- **`clear_player`'s comment points at the wrong buffer.**
+  `media/webrtc_client_gstreamer.py`, `clear_player` says the bulk of the
+  buffered audio sits on the daemon. The send chain is a live `audiomixer`,
+  so it leaves the client in real time: the bulk sits in the client's
+  `send_queue` (up to 10 MB), the daemon holds ~300 ms. Measured on the
+  robot: daemon-only clear, 8 beeps of 8; `clear_player`, 3. Worth fixing
+  the comment so nobody "optimises" the client flush away.
+
 - **`/logs/ws/daemon` keepalive.** `daemon/app/routers/logs.py` sends an empty
   text message every idle second as a keepalive; clients receive them as log
   lines. A WebSocket ping (or nothing: the read loop already notices a dead
