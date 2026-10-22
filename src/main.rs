@@ -183,7 +183,12 @@ fn main() {
         });
     }
 
-    println!("Serving /ws/sdk and /api on :{}, motors on {port}", a.port);
+    println!(
+        "reachy-mini-daemon {} (API {}): /ws/sdk and /api on :{}, motors on {port}",
+        env!("CARGO_PKG_VERSION"),
+        protocol::API_VERSION,
+        a.port
+    );
     main_loop.run();
     // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);

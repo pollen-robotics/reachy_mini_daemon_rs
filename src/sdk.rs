@@ -94,7 +94,7 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
             error: None,
         },
         error: None,
-        version: env!("CARGO_PKG_VERSION").into(),
+        version: crate::protocol::API_VERSION.into(),
         // As Python: the wireless robot only, and not a loopback-only network.
         wlan_ip: Some(crate::mdns::local_ip()).filter(|ip| wireless && ip != "127.0.0.1"),
     }
@@ -317,11 +317,8 @@ fn dispatch(
             return;
         }
         Message::StopMove => {
-            // The move's sound goes with it.
+            // The move's sound goes with it (Motors::stop), other sounds play on.
             let stopped = motors.stop();
-            if stopped {
-                motors.speaker.stop();
-            }
             let mut r = json!({"status": "ok", "command": kind, "stopped": stopped});
             if !stopped {
                 r["info"] = "no active move".into();
@@ -365,7 +362,7 @@ fn dispatch(
             });
         }
         Message::GetState => return reply(json!({"state": state(motors)})),
-        Message::GetVersion => return reply(json!({"version": env!("CARGO_PKG_VERSION")})),
+        Message::GetVersion => return reply(json!({"version": crate::protocol::API_VERSION})),
         // The persisted name, null when none (as Python).
         Message::GetRobotName => {
             return reply(json!({"command": kind, "name": mdns::stored_name()}));

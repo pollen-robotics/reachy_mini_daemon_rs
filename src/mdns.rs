@@ -130,7 +130,7 @@ pub fn publish(port: u16, wireless: bool) -> Result<gio::SignalSubscription, gli
     let unit_id = hardware_id();
     let txt = move |name: &str| -> Vec<Vec<u8>> {
         let mut txt = vec![
-            format!("version={}", env!("CARGO_PKG_VERSION")),
+            format!("version={}", crate::protocol::API_VERSION),
             format!("robot_name={name}"),
             "ws_path=/ws/sdk".into(),
             format!("address={}", local_ip()),

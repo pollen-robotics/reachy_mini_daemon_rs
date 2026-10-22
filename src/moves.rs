@@ -209,13 +209,13 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
     };
     // A sound starts with the recorded part, after the glide: both are placed
     // at a clock time far enough ahead to be ready by then.
-    let at = sound.map(|sound| {
+    let scheduled = sound.map(|sound| {
         let speaker = &motors.speaker;
         // A sound leading the motion delays the motion, not the sound's start.
         let at = speaker.now() + START_MARGIN + seconds(lead.max(0.0));
         let glide: f64 = legs.iter().map(|l| l.duration).sum();
         let heard = at + seconds(glide);
-        speaker.play(
+        let pipeline = speaker.play(
             sound,
             if lead >= 0.0 {
                 heard - seconds(lead)
@@ -223,8 +223,9 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
                 heard + seconds(-lead)
             },
         );
-        at
+        (at, pipeline)
     });
+    let at = scheduled.as_ref().map(|(at, _)| *at);
     motors.play(
         &start,
         &legs,
@@ -241,6 +242,9 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
             })
         }),
     );
+    if let Some((_, sound)) = scheduled {
+        motors.set_move_sound(sound);
+    }
 }
 
 /// A dataset's moves by name, from the local HF cache: snapshot_download's

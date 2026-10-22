@@ -9,6 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
+/// The reachy_mini release whose API this daemon serves, as `version` in
+/// daemon_status, get_version and the mDNS record. Clients gate features on
+/// it (the mobile app needs 1.10.0 to talk), so it's the API's version, not
+/// this crate's; bump it with the contract.
+pub const API_VERSION: &str = "1.12.0";
+
 /// io.protocol.MotorControlMode.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

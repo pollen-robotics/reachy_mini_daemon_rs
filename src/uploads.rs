@@ -22,7 +22,8 @@ use soup::prelude::*;
 use crate::motors::Motors;
 use crate::moves::{self, Move};
 
-/// _upload_max_active_slots, per kind.
+/// _upload_max_active_slots, per kind; also the finished uploads held
+/// until played (Python keeps those unbounded, here they're RAM).
 const MAX_SLOTS: usize = 4;
 /// _upload_ttl_s: a slot left half-way is dropped after this.
 const TTL_S: u64 = 300;
@@ -105,11 +106,11 @@ struct Slot {
 struct State {
     moves_in: HashMap<String, Slot>,
     audios_in: HashMap<String, Slot>,
-    moves: HashMap<String, glib::Bytes>,
+    moves: HashMap<String, (glib::Bytes, Instant)>,
     audios: HashMap<String, (glib::Bytes, Instant)>,
     /// The uploaded move playing, and the standalone audio.
     playing_move: Option<String>,
-    playing_audio: Option<String>,
+    playing_audio: Option<(String, gst::Pipeline)>,
 }
 
 thread_local! {
@@ -270,11 +271,17 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
             };
             // Parsed as a move at play time, by reachymoveparse; checked here
             // so a bad upload is reported as missing, as Python's.
+            st.moves
+                .retain(|_, (_, at)| at.elapsed().as_secs() <= TTL_S);
+            if st.moves.len() >= MAX_SLOTS && !st.moves.contains_key(&upload_id) {
+                return eprintln!("upload_move_finish: refusing {upload_id}, {MAX_SLOTS} moves already waiting to play");
+            }
             match decode_move(slot).and_then(|j| {
                 duration(&j).ok_or("not a recorded move".into()).map(|_| j)
             }) {
                 Ok(json) => {
-                    st.moves.insert(upload_id, glib::Bytes::from_owned(json));
+                    st.moves
+                        .insert(upload_id, (glib::Bytes::from_owned(json), Instant::now()));
                 }
                 Err(e) => eprintln!("upload_move_finish: {upload_id}: {e}"),
             }
@@ -293,6 +300,12 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
             chunk: c,
         } => chunk(&mut st.audios_in, "upload_audio", &upload_id, chunk_index, &c, MAX_AUDIO_WIRE),
         Command::UploadAudioFinish { upload_id } => {
+            st.audios
+                .retain(|_, (_, at)| at.elapsed().as_secs() <= TTL_S);
+            if st.audios.len() >= MAX_SLOTS && !st.audios.contains_key(&upload_id) {
+                st.audios_in.remove(&upload_id);
+                return eprintln!("upload_audio_finish: refusing {upload_id}, {MAX_SLOTS} sounds already waiting");
+            }
             if let Some(slot) = finish(&mut st.audios_in, "upload_audio", &upload_id) {
                 let raw = glib::base64_decode(&slot.data);
                 eprintln!("upload_audio_finish: {upload_id}: {} bytes", raw.len());
@@ -305,7 +318,7 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
             audio_lead_ms,
         } => {
             let audio = st.audios.remove(&upload_id).map(|(a, _)| a);
-            let Some(json) = st.moves.remove(&upload_id) else {
+            let Some((json, _)) = st.moves.remove(&upload_id) else {
                 return broadcast(json!({
                     "type": "play_uploaded_move",
                     "upload_id": upload_id,
@@ -354,9 +367,6 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
                                 None if m.stopped() => end["cancelled"] = true.into(),
                                 None => end["finished"] = true.into(),
                             }
-                            if has_audio {
-                                m.speaker.stop();
-                            }
                             broadcast(end);
                         }),
                     )
@@ -380,14 +390,16 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
             // speaker in both, so a client's alignment carries over.
             broadcast(json!({"type": "play_uploaded_audio", "upload_id": upload_id, "started": true}));
             let speaker = &motors.speaker;
+            // play_sound's rule: a new sound stops the ones playing.
             speaker.stop();
-            speaker.play(audio.clone(), speaker.now() + moves::START_MARGIN);
-            st.playing_audio = Some(upload_id);
+            let sound = speaker.play(audio.clone(), speaker.now() + moves::START_MARGIN);
+            st.playing_audio = Some((upload_id, sound));
         }
         Command::CancelAudio { upload_id } => {
-            if st.playing_audio.as_deref() == Some(&upload_id) {
-                st.playing_audio = None;
-                motors.speaker.stop();
+            if st.playing_audio.as_ref().is_some_and(|(id, _)| *id == upload_id)
+                && let Some((_, sound)) = st.playing_audio.take()
+            {
+                motors.speaker.stop_one(&sound);
             }
         }
     })

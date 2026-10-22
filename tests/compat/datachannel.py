@@ -103,7 +103,9 @@ while "channel" not in data or data["channel"].get_property("ready-state").value
     pump(0.05)
 print("data channel open")
 
-assert "version" in ask({"type": "get_version"}), replies
+# Clients gate features on it: the mobile app needs 1.10.0 to talk.
+version = ask({"type": "get_version"})["version"]
+assert tuple(int(p) for p in version.split(".")[:2]) >= (1, 10), version
 robot = ask({"type": "get_robot_name"})
 assert robot["command"] == "get_robot_name" and "name" in robot, robot
 state = ask({"type": "get_state"})["state"]

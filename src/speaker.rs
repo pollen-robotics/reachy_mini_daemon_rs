@@ -184,6 +184,12 @@ impl Speaker {
         }
     }
 
+    /// Stops one sound, if still playing.
+    pub fn stop_one(&self, pipeline: &gst::Pipeline) {
+        let _ = pipeline.set_state(gst::State::Null);
+        self.playing.borrow_mut().retain(|(p, _)| p != pipeline);
+    }
+
     /// Sounds still playing.
     #[cfg(test)]
     fn playing(&self) -> usize {

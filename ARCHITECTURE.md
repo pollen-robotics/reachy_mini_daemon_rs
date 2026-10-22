@@ -462,7 +462,13 @@ in place, not as blobs + symlinks: huggingface_hub reads that layout online
 and offline without fetching again (checked with RecordedMoves). The two
 default libraries are refreshed every 24 h, as `--dataset-update-interval`;
 nothing is preloaded at boot (Python's default). preload_dataset is the
-same fetch, cache-first. A private dataset uses the robot's HF token.
+same fetch, cache-first. A private dataset uses the robot's HF token,
+which redirects keep only on the same host (followed by hand, whatever
+the libsoup version does). Eight files at a time on 8 connections (libsoup
+allows 2 per host by default): the emotions library, 172 files, in 7 s
+(Python's snapshot_download: 12.8 s; one at a time: 48 s). A second
+request for a dataset being fetched waits for it; a new revision replaces
+the old snapshot folder, a full copy since files aren't shared blobs.
 
 ### Phase 2: media + local WebRTC
 Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,
@@ -526,7 +532,10 @@ memory rather than a temp file since the speaker plays bytes;
 play_uploaded_move is a recorded move with its sound, `audio_lead_ms`
 delaying the motion rather than clipping the sound; started/finished/
 cancelled/error broadcast to /ws/sdk and every data channel;
-cancel_move/cancel_audio only touch the matching id).
+cancel_move/cancel_audio only touch the matching id and stop only that
+sound; stop_move stops the move's own sound, not others. Finished uploads
+wait at most 4 per kind and 5 min: they're RAM, and /ws/sdk is open to the
+LAN).
 Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,

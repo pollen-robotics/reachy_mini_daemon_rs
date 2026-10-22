@@ -51,6 +51,8 @@ pub struct Motors {
     running: RefCell<Option<(gst::Bin, OnEnd)>>,
     /// The running move was cut short by stop().
     stopped: Cell<bool>,
+    /// The running move's sound, which stop() silences with it.
+    sound: RefCell<Option<gst::Pipeline>>,
 }
 
 pub fn make(factory: &str, name: &str) -> gst::Element {
@@ -155,6 +157,7 @@ impl Motors {
             pose,
             running: RefCell::default(),
             stopped: Cell::default(),
+            sound: RefCell::default(),
         }
     }
 
@@ -244,12 +247,20 @@ impl Motors {
             return false;
         };
         self.stopped.set(true);
+        if let Some(sound) = self.sound.take() {
+            self.speaker.stop_one(&sound);
+        }
         // Stopped first: an unlinked source pushing would error the pipeline.
         let _ = bin.set_state(gst::State::Null);
         if let Some(src) = bin.static_pad("src") {
             let _ = src.unlink(&self.mix.static_pad("move").unwrap());
         }
         true
+    }
+
+    /// The sound playing with the move just started.
+    pub fn set_move_sound(&self, sound: gst::Pipeline) {
+        *self.sound.borrow_mut() = Some(sound);
     }
 
     /// The move that just ended was stopped, not played out.
@@ -260,6 +271,8 @@ impl Motors {
     /// On reachymix-move-ended: drops the finished move, returns what to run.
     pub fn move_ended(&self) -> Option<OnEnd> {
         let (bin, on_end) = self.running.take()?;
+        // Played out: its sound finishes on its own.
+        self.sound.take();
         let _ = bin.set_state(gst::State::Null);
         let _ = self.pipeline.remove(&bin);
         Some(on_end)
