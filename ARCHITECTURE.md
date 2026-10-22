@@ -454,8 +454,15 @@ emotions after a glide). A mic measurement
 (`arecord` on dsnoop, cross-correlated) proved unreliable, random even
 with the motors off.
 
-Still missing: the download when a dataset isn't cached (a `SoupSession` against
-the hub API; Python preloads at boot), and sounds (media, phase 2).
+Dataset download (`src/hub.rs`, 2026-10-22): a dataset not in the cache is
+fetched before the move plays or lists, as RecordedMoves' fallback: the
+hub's revision API, then each file missing from `snapshots/<sha>/` spliced
+from a `soup::Session` stream to disk, `refs/main` written last. Files go
+in place, not as blobs + symlinks: huggingface_hub reads that layout online
+and offline without fetching again (checked with RecordedMoves). The two
+default libraries are refreshed every 24 h, as `--dataset-update-interval`;
+nothing is preloaded at boot (Python's default). preload_dataset is the
+same fetch, cache-first. A private dataset uses the robot's HF token.
 
 ### Phase 2: media + local WebRTC
 Sender pipeline, IPC branch, webrtcsink + data channel dispatch, pose channel,
@@ -524,7 +531,7 @@ Anything else, and a
 malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,
 which leaves a JS SDK call waiting for its timeout. Not yet: audio config
-(phase 5), preload_dataset (with the dataset download), start_update,
+(phase 5), start_update,
 delete_hf_token and JSON-RPC (the sidecar). The typed
 `gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
 cross from webrtcsink's threads to the main loop. On the robot
@@ -611,7 +618,7 @@ Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,
 app tour over the Firefox harness, A/B checklist vs the Python daemon.
 
 ### Phase 5: strangle the sidecar
-Volume (amixer), DoA + audio config (`rusb`), dataset download, startup-app
+DoA + audio config (`rusb`), startup-app
 antenna watcher, `reachywobble` audio element (port `SwayRollRT`,
 `scripts/wobble_ref.py`), Rust binary update channel, then apps/HF OAuth last.
 Lite and desktop OS after that.

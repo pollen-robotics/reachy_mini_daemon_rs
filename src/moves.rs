@@ -247,26 +247,8 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
 /// layout, `<hub>/datasets--<org>--<name>/snapshots/<refs/main>/`, moves as
 /// `*.json` there and in `data/`. None if the name isn't a dataset id or the
 /// dataset isn't cached.
-// shortcut: cache only, no download; the Python daemon fills the robot's
-// cache at boot. Download over a soup session before dropping it.
 fn dataset(name: &str) -> Option<BTreeMap<String, PathBuf>> {
-    // Hub ids only: the name ends up in a filesystem path.
-    let valid = |part: &str| {
-        !part.is_empty()
-            && !part.starts_with('.')
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
-    let (org, repo) = name.split_once('/')?;
-    if !valid(org) || !valid(repo) {
-        return None;
-    }
-    let hub = std::env::var_os("HF_HUB_CACHE")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HF_HOME").map(|h| PathBuf::from(h).join("hub")))
-        .unwrap_or_else(|| glib::home_dir().join(".cache/huggingface/hub"));
-    let repo = hub.join(format!("datasets--{org}--{repo}"));
+    let repo = crate::hub::repo_dir(name)?;
     let rev = std::fs::read_to_string(repo.join("refs/main")).ok()?;
     let dir = repo.join("snapshots").join(rev.trim());
     let mut moves = BTreeMap::new();
@@ -378,13 +360,28 @@ pub fn goto_sleep(motors: &Motors) -> Move<'static> {
     }
 }
 
+/// The dataset in the cache, downloaded first if it isn't there
+/// (RecordedMoves' fallback). False if it can't be had.
+pub async fn ensure_dataset(name: &str) -> bool {
+    if dataset(name).is_some() {
+        return true;
+    }
+    match crate::hub::snapshot(name).await {
+        Ok(_) => dataset(name).is_some(),
+        Err(e) => {
+            eprintln!("hub: {name}: {e}");
+            false
+        }
+    }
+}
+
 /// recorded_move.DEFAULT_EMOTIONS_DATASET.
 pub const EMOTIONS: &str = "pollen-robotics/reachy-mini-emotions-library";
 
 /// A dataset's move and its sound, from the local cache; else the HTTP
 /// status and why.
 pub fn recorded(dataset_name: &str, move_name: &str) -> Result<Move<'static>, (u32, &'static str)> {
-    let moves = dataset(dataset_name).ok_or((404, "dataset not found in the local cache"))?;
+    let moves = dataset(dataset_name).ok_or((404, "dataset not found"))?;
     let path = moves
         .get(move_name)
         .ok_or((404, "move not found in the dataset"))?;
@@ -420,10 +417,16 @@ fn play_goto_sleep(motors: &Rc<Motors>) -> MoveUuid {
     responses((status = 200, body = Vec<String>), (status = 404, body = HttpError))
 )]
 fn list_recorded_move_dataset(msg: &soup::ServerMessage, dataset_name: &str) {
-    match dataset(dataset_name) {
-        Some(moves) => reply(msg, 200, &moves.keys().collect::<Vec<_>>()),
-        None => error(msg, 404, "dataset not found in the local cache"),
-    }
+    let (m, name) = (msg.clone(), dataset_name.to_owned());
+    msg.pause();
+    glib::MainContext::default().spawn_local(async move {
+        ensure_dataset(&name).await;
+        match dataset(&name) {
+            Some(moves) => reply(&m, 200, &moves.keys().collect::<Vec<_>>()),
+            None => error(&m, 404, "dataset not found"),
+        }
+        m.unpause();
+    });
 }
 
 /// Request the robot to play a predefined recorded move from a dataset.
@@ -442,10 +445,17 @@ fn play_recorded_move_dataset(
     dataset_name: &str,
     move_name: &str,
 ) {
-    match recorded(dataset_name, move_name) {
-        Ok(what) => reply(msg, 200, &start_task(motors, what)),
-        Err((status, why)) => error(msg, status, why),
-    }
+    let (m, motors) = (msg.clone(), motors.clone());
+    let (dataset_name, move_name) = (dataset_name.to_owned(), move_name.to_owned());
+    msg.pause();
+    glib::MainContext::default().spawn_local(async move {
+        ensure_dataset(&dataset_name).await;
+        match recorded(&dataset_name, &move_name) {
+            Ok(what) => reply(&m, 200, &start_task(&motors, what)),
+            Err((status, why)) => error(&m, status, why),
+        }
+        m.unpause();
+    });
 }
 
 /// Set a single FullBodyTarget; ignored while a move runs.

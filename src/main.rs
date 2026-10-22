@@ -12,6 +12,7 @@ mod channel;
 mod config;
 mod graph;
 mod guard;
+mod hub;
 mod logs;
 mod mdns;
 mod media;
@@ -155,6 +156,7 @@ fn main() {
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
     turn::start();
+    hub::start_updates();
     // No avahi (a laptop container) only costs discovery.
     let _mdns = mdns::publish(a.port, wireless)
         .inspect_err(|e| eprintln!("mDNS: not published: {e}"))

@@ -6,9 +6,8 @@
 //! robot. Fetched on the main loop at half their TTL; consumer-added only
 //! reads the last set, so a slow proxy never delays an offer.
 
-use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use glib::translate::IntoGlib;
 use serde::Deserialize;
@@ -97,44 +96,10 @@ fn enabled() -> bool {
     crate::config::daemon_config("turn_enabled").as_bool() != Some(false)
 }
 
-/// hf_auth's credential store, beside huggingface_hub's token file.
-fn store_path() -> PathBuf {
-    let token = std::env::var_os("HF_TOKEN_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("HF_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| glib::user_cache_dir().join("huggingface"))
-                .join("token")
-        });
-    token.with_file_name("reachy_mini_daemon_credentials.json")
-}
-
-#[derive(Deserialize)]
-struct Stored {
-    version: u32,
-    #[serde(default)]
-    signed_out: bool,
-    access_token: Option<String>,
-    expires_at: Option<i64>,
-}
-
-/// get_hf_token without the refresh.
-// shortcut: reads only; the Python daemon (later its sidecar) refreshes a
-// device-code login before it expires.
-fn hf_token() -> Option<String> {
-    let s: Stored = serde_json::from_slice(&std::fs::read(store_path()).ok()?).ok()?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-    if s.version != 1 || s.signed_out || s.expires_at.is_some_and(|t| t <= now) {
-        return None;
-    }
-    s.access_token
-}
-
 /// One fetch; how long until the next.
 async fn refresh(session: &soup::Session, url: &str, ttl: u64, warned: &mut bool) -> Duration {
     let period = Duration::from_secs(ttl / 2);
-    let Some(token) = hf_token() else {
+    let Some(token) = crate::config::hf_token() else {
         if !std::mem::replace(warned, true) {
             eprintln!(
                 "turn: no HF token, no relay candidates; log in to reach this robot from outside its network"

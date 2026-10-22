@@ -242,6 +242,12 @@ send({"type": "play_uploaded_audio", "upload_id": "nope"})
 event("play_uploaded_audio", "nope", "error")
 print("play_uploaded_audio: started, cancelled; unknown id refused")
 
+# preload_dataset: cache-first, so the robot's cached library answers at once.
+emotions = "pollen-robotics/reachy-mini-emotions-library"
+pre = ask({"type": "preload_dataset", "dataset_name": emotions}, timeout=30, match=lambda r: r.get("command") == "preload_dataset")
+assert pre["status"] == "ok" and pre["dataset_name"] == emotions and "snapshots" in pre["local_path"], pre
+print(f"preload_dataset: {pre['local_path'][-60:]}")
+
 # stop_move cuts a running goto; the goto still answers.
 seen = len(replies)
 send({"type": "goto_target", "head": head, "duration": 3.0})

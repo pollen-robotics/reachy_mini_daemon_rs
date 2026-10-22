@@ -115,6 +115,9 @@ pub enum Message {
         dataset_name: Option<String>,
     },
     StopMove,
+    PreloadDataset {
+        dataset_name: String,
+    },
     ClearIncomingAudio,
     SetMotorMode {
         mode: String,

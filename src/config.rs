@@ -55,3 +55,46 @@ pub fn telemetry_disabled_by_env() -> bool {
         || ["1", "true", "yes", "on"].contains(&var("DO_NOT_TRACK").as_str())
         || ["1", "true", "yes", "on"].contains(&var("HF_HUB_DISABLE_TELEMETRY").as_str())
 }
+
+/// huggingface_hub's HF_HOME: $HF_HOME, else ~/.cache/huggingface (XDG).
+fn hf_home() -> PathBuf {
+    std::env::var_os("HF_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| glib::user_cache_dir().join("huggingface"))
+}
+
+/// huggingface_hub's HF_HUB_CACHE: where snapshot_download puts datasets.
+pub fn hub_cache() -> PathBuf {
+    std::env::var_os("HF_HUB_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| hf_home().join("hub"))
+}
+
+/// hf_auth's credential store, beside huggingface_hub's token file.
+fn hf_store_path() -> PathBuf {
+    std::env::var_os("HF_TOKEN_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| hf_home().join("token"))
+        .with_file_name("reachy_mini_daemon_credentials.json")
+}
+
+#[derive(serde::Deserialize)]
+struct Stored {
+    version: u32,
+    #[serde(default)]
+    signed_out: bool,
+    access_token: Option<String>,
+    expires_at: Option<i64>,
+}
+
+/// hf_auth.get_hf_token without the refresh.
+// shortcut: reads only; the Python daemon (later its sidecar) refreshes a
+// device-code login before it expires.
+pub fn hf_token() -> Option<String> {
+    let s: Stored = serde_json::from_slice(&std::fs::read(hf_store_path()).ok()?).ok()?;
+    let now = glib::real_time() / 1_000_000;
+    if s.version != 1 || s.signed_out || s.expires_at.is_some_and(|t| t <= now) {
+        return None;
+    }
+    s.access_token
+}

@@ -18,7 +18,7 @@ use crate::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
 use crate::volume::{self, Device};
-use crate::{channel, config, logs, mdns, sounds, uploads};
+use crate::{channel, config, hub, logs, mdns, sounds, uploads};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -291,23 +291,30 @@ fn dispatch(
             move_name,
             dataset_name,
         } => {
-            let dataset = dataset_name.as_deref().unwrap_or(moves::EMOTIONS);
-            return match moves::recorded(dataset, &move_name) {
-                // Acked once dispatched, not once played (as Python).
-                Ok(what) => {
-                    moves::play(
-                        motors,
-                        what,
-                        Box::new(|_, err| {
-                            if let Some(e) = err {
-                                eprintln!("play_recorded_move: {e}");
-                            }
-                        }),
-                    );
-                    reply(json!({"command": kind, "status": "ok", "move_name": move_name}))
+            let dataset = dataset_name.unwrap_or_else(|| moves::EMOTIONS.into());
+            let (motors, kind) = (motors.clone(), kind.to_owned());
+            glib::MainContext::default().spawn_local(async move {
+                moves::ensure_dataset(&dataset).await;
+                match moves::recorded(&dataset, &move_name) {
+                    // Acked once dispatched, not once played (as Python).
+                    Ok(what) => {
+                        moves::play(
+                            &motors,
+                            what,
+                            Box::new(|_, err| {
+                                if let Some(e) = err {
+                                    eprintln!("play_recorded_move: {e}");
+                                }
+                            }),
+                        );
+                        reply(json!({"command": kind, "status": "ok", "move_name": move_name}))
+                    }
+                    Err((_, why)) => {
+                        reply(json!({"command": kind, "status": "error", "error": why}))
+                    }
                 }
-                Err((_, why)) => reply(json!({"command": kind, "status": "error", "error": why})),
-            };
+            });
+            return;
         }
         Message::StopMove => {
             // The move's sound goes with it.
@@ -320,6 +327,26 @@ fn dispatch(
                 r["info"] = "no active move".into();
             }
             return reply(r);
+        }
+        Message::PreloadDataset { dataset_name } => {
+            let kind = kind.to_owned();
+            glib::MainContext::default().spawn_local(async move {
+                // Cache-first: a cached dataset is a no-op, as snapshot_download.
+                let path = match moves::ensure_dataset(&dataset_name).await {
+                    true => hub::snapshot_dir(&dataset_name),
+                    false => None,
+                };
+                reply(match path {
+                    Some(p) => json!({"command": kind, "status": "ok", "dataset_name": dataset_name, "local_path": p}),
+                    None => json!({
+                        "command": kind,
+                        "status": "error",
+                        "dataset_name": dataset_name,
+                        "error": "download failed (see daemon logs)",
+                    }),
+                })
+            });
+            return;
         }
         Message::ClearIncomingAudio => media.clear_incoming_audio(),
         Message::SetMotorMode { mode } => {
