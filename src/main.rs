@@ -89,12 +89,7 @@ fn main() {
     ));
     let main_loop = glib::MainLoop::new(None, false);
     // No camera only costs media: the motors and the API run without it.
-    let camera = camera::Camera::start(a.mock_bus)
-        .inspect_err(|e| eprintln!("camera: not started: {e}"))
-        .ok();
-    if let Some(c) = &camera {
-        graph::add("camera", &c.pipeline);
-    }
+    let media = camera::Media::start(a.mock_bus);
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.
@@ -145,7 +140,7 @@ fn main() {
     sdk::register(&server, motors.clone(), wireless);
     rest::register(&server, motors.clone(), wireless);
     moves::register(&server, motors.clone());
-    sounds::register(&server, motors.clone());
+    sounds::register(&server, motors.clone(), media.clone());
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
@@ -181,7 +176,7 @@ fn main() {
     let _ = motors.pipeline.set_state(gst::State::Null);
     // gst::deinit waits for every pipeline: a playing one would hang it.
     motors.speaker.stop();
-    drop(camera);
+    media.stop();
     // As gst-launch does: tracers write their files when GStreamer goes down.
     // Nothing touches GStreamer after this; the process ends.
     unsafe { gst::deinit() };

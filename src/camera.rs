@@ -12,6 +12,8 @@
 //! videoconvert: unixfdsink needs fd-backed buffers, which libcamerasrc's
 //! dmabufs are and videotestsrc's aren't.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gst::prelude::*;
@@ -19,10 +21,70 @@ use gst::prelude::*;
 use crate::motors::make;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static RELEASED: AtomicBool = AtomicBool::new(false);
 
-/// The camera streams: apps may use media (daemon_status' no_media).
+/// The camera streams.
 pub fn running() -> bool {
     RUNNING.load(Ordering::Relaxed)
+}
+
+/// Lent to an app (/api/media/release): daemon_status' media_released.
+pub fn released() -> bool {
+    RELEASED.load(Ordering::Relaxed)
+}
+
+/// The daemon has media, streaming or lent (daemon_status' no_media).
+pub fn available() -> bool {
+    running() || released()
+}
+
+/// The camera, owned for the routes that lend it out and take it back.
+pub struct Media {
+    camera: RefCell<Option<Camera>>,
+    mock: bool,
+}
+
+impl Media {
+    /// Starts the camera; without one the daemon runs with no media.
+    pub fn start(mock: bool) -> Rc<Media> {
+        let media = Rc::new(Media {
+            camera: RefCell::default(),
+            mock,
+        });
+        if let Err(e) = media.open() {
+            eprintln!("camera: not started: {e}");
+        }
+        media
+    }
+
+    fn open(&self) -> Result<(), glib::BoolError> {
+        let camera = Camera::start(self.mock)?;
+        crate::graph::add("camera", &camera.pipeline);
+        *self.camera.borrow_mut() = Some(camera);
+        Ok(())
+    }
+
+    /// Daemon.release_media: frees the camera for an app. Idempotent.
+    pub fn release(&self) {
+        if self.camera.take().is_some() {
+            RELEASED.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Daemon.acquire_media: takes the camera back after a release.
+    pub fn acquire(&self) -> Result<(), glib::BoolError> {
+        if !released() {
+            return Ok(());
+        }
+        self.open()?;
+        RELEASED.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// At exit: gst::deinit waits for every pipeline still running.
+    pub fn stop(&self) {
+        self.camera.take();
+    }
 }
 
 /// daemon/utils.py's CAMERA_SOCKET_PATH.

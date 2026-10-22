@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The sound routes (routers/media.py): play_sound and stop_sound on the
-//! speaker, the uploads in /tmp/reachy_mini_sounds, and the media status.
+//! The media routes (routers/media.py): play_sound and stop_sound on the
+//! speaker, the uploads in /tmp/reachy_mini_sounds, the media status, and
+//! release/acquire, lending the camera to an app.
 //! The SDK's sound assets ship in the binary, as Ogg, under the names apps
 //! ask for ("wake_up.wav").
 
@@ -19,6 +20,8 @@ use crate::rest::{HttpError, error, reply, route};
 #[derive(OpenApi)]
 #[openapi(paths(
     media_status,
+    release_media,
+    acquire_media,
     play_sound,
     stop_sound,
     list_sounds,
@@ -172,11 +175,31 @@ const OK: Status = Status { status: "ok" };
 /// Get the current media status.
 #[utoipa::path(get, path = "/api/media/status", responses((status = 200, body = MediaStatus)))]
 fn media_status() -> MediaStatus {
-    let camera = crate::camera::running();
     MediaStatus {
-        available: camera,
-        released: false,
-        no_media: !camera,
+        available: crate::camera::running(),
+        released: crate::camera::released(),
+        no_media: !crate::camera::available(),
+    }
+}
+
+/// Release camera and audio hardware for direct client access.
+#[utoipa::path(post, path = "/api/media/release", responses((status = 200, body = Status)))]
+fn release_media(media: &crate::camera::Media) -> Status {
+    media.release();
+    OK
+}
+
+/// Re-acquire camera and audio hardware.
+#[utoipa::path(
+    post,
+    path = "/api/media/acquire",
+    responses((status = 200, body = Status), (status = 500, body = HttpError))
+)]
+fn acquire_media(msg: &soup::ServerMessage, media: &crate::camera::Media) {
+    match media.acquire() {
+        Ok(()) => reply(msg, 200, &OK),
+        // Python answered ok regardless.
+        Err(_) => error(msg, 500, "the camera did not start again"),
     }
 }
 
@@ -322,7 +345,14 @@ fn upload_sound(msg: &soup::ServerMessage) {
 }
 
 /// Adds the routes to `server`.
-pub fn register(server: &soup::Server, motors: Rc<Motors>) {
+pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<crate::camera::Media>) {
+    let m = media.clone();
+    route(server, "POST", "/api/media/release", move |msg, _| {
+        reply(msg, 200, &release_media(&m))
+    });
+    route(server, "POST", "/api/media/acquire", move |msg, _| {
+        acquire_media(msg, &media)
+    });
     route(server, "GET", "/api/media/status", |msg, _| {
         reply(msg, 200, &media_status())
     });

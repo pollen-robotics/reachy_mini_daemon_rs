@@ -476,8 +476,12 @@ the robot; on `--mock-bus` a `videotestsrc` ball goes through a
 the SDK on the robot (`localhost_only` + the socket) takes its LOCAL backend;
 remote SDKs go to WebRTC, which isn't there yet. `tests/compat/camera.py`:
 720x1280x3 frames at 10.3 fps through the shipped SDK. No `tee` yet: the
-WebRTC branch adds it. Missing: `/api/media/release` and `acquire` (an app
-that wants the camera itself gets a 404 and libcamera stays held).
+WebRTC branch adds it. `/api/media/release` stops the camera pipeline
+(libcamera freed, socket removed) and `acquire` starts it again, as
+Daemon.release_media/acquire_media: `daemon_status` then says
+`media_released: true` with `no_media: false` (the daemon still has media,
+lent out), as Python. The SDK releases when an app asks for no_media and
+takes it back on exit. A failed acquire is a 500 (Python said ok).
 On the robot (2026-10-21): libcamera configures the imx708 at
 1280x720-YUYV/Rec709; `camera.py` run on the robot with its own SDK gets
 720p frames at 10.7 fps, and a grabbed frame shows the room with the right

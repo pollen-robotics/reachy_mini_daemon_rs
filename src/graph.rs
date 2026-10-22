@@ -14,9 +14,13 @@ thread_local! {
     static OTHERS: RefCell<Vec<(&'static str, gst::Pipeline)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Draws `pipeline` too, as `<name>.dot` and a box in `daemon.dot`.
+/// Draws `pipeline` too, as `<name>.dot` and a box in `daemon.dot`; it
+/// replaces one drawn under that name (a camera taken back).
 pub fn add(name: &'static str, pipeline: &gst::Pipeline) {
-    OTHERS.with_borrow_mut(|o| o.push((name, pipeline.clone())));
+    OTHERS.with_borrow_mut(|o| {
+        o.retain(|(n, _)| *n != name);
+        o.push((name, pipeline.clone()));
+    });
 }
 
 /// GStreamer's DOT id of an object: canonical name + address
