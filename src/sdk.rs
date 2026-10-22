@@ -17,7 +17,7 @@ use crate::moves::{self, Move};
 use crate::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
-use crate::{channel, sounds};
+use crate::{channel, config, mdns, sounds};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -140,6 +140,26 @@ pub fn state(motors: &Motors) -> Value {
         "face_target": {"detected": false, "x": null, "y": null, "roll": null, "ts": null},
         "doa": null,
         "imu": null,
+    })
+}
+
+/// startup_app_config.get_first_wake_up_completed: true only if set true.
+fn first_wake_up() -> bool {
+    config::daemon_config("first_wake_up_completed").as_bool() == Some(true)
+}
+
+/// Backend._telemetry_status. Unset means on (telemetry.DEFAULT_ENABLED);
+/// anything but a boolean means off, so a typo while opting out stays out.
+fn telemetry(command: &str, status: &str) -> Value {
+    let enabled = match config::daemon_config("telemetry_enabled") {
+        Value::Null => true,
+        v => v.as_bool() == Some(true),
+    };
+    json!({
+        "command": command,
+        "status": status,
+        "enabled": enabled,
+        "disabled_by_env": config::telemetry_disabled_by_env(),
     })
 }
 
@@ -292,8 +312,54 @@ fn dispatch(
         }
         Message::GetState => return reply(json!({"state": state(motors)})),
         Message::GetVersion => return reply(json!({"version": env!("CARGO_PKG_VERSION")})),
+        // The persisted name, null when none (as Python).
         Message::GetRobotName => {
-            return reply(json!({"command": kind, "name": crate::mdns::robot_name()}));
+            return reply(json!({"command": kind, "name": mdns::stored_name()}));
+        }
+        Message::SetRobotName { name } => {
+            return reply(match mdns::set_robot_name(&name) {
+                Some(name) => json!({"command": kind, "status": "ok", "name": name}),
+                None => json!({"command": kind, "status": "error", "name": mdns::stored_name()}),
+            });
+        }
+        Message::GetHardwareId => return reply(json!({"hardware_id": mdns::hardware_id()})),
+        Message::GetFirstWakeUp => {
+            return reply(json!({"command": kind, "is_completed": first_wake_up()}));
+        }
+        Message::SetFirstWakeUp { is_completed } => {
+            return reply(
+                match config::set_daemon_config("first_wake_up_completed", is_completed.into()) {
+                    Ok(()) => {
+                        json!({"command": kind, "status": "ok", "is_completed": is_completed})
+                    }
+                    Err(e) => {
+                        eprintln!("first wake-up: not written: {e}");
+                        json!({"command": kind, "status": "error", "is_completed": first_wake_up()})
+                    }
+                },
+            );
+        }
+        // The choice only: this daemon sends no telemetry.
+        Message::GetTelemetry => return reply(telemetry(kind, "ok")),
+        Message::SetTelemetry { enabled } => {
+            let mut written = config::set_daemon_config("telemetry_enabled", enabled.into());
+            if written.is_ok() && !enabled {
+                // A later opt-in starts an unlinkable identity.
+                written = std::fs::remove_file(config::telemetry_state_path()).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                });
+            }
+            if let Err(e) = &written {
+                eprintln!("telemetry: not written: {e}");
+            }
+            return reply(telemetry(
+                kind,
+                if written.is_ok() { "ok" } else { "error" },
+            ));
         }
         // No IMU read yet: what IMU-less hardware answers.
         Message::GetImu => return reply(json!({"command": kind, "imu": null})),

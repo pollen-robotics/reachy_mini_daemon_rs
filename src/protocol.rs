@@ -122,9 +122,26 @@ pub enum Message {
     GetState,
     GetVersion,
     GetRobotName,
+    SetRobotName {
+        name: String,
+    },
+    GetHardwareId,
+    GetFirstWakeUp,
+    SetFirstWakeUp {
+        #[serde(default = "yes")]
+        is_completed: bool,
+    },
+    GetTelemetry,
+    SetTelemetry {
+        enabled: bool,
+    },
     GetImu,
     SubscribePose,
     UnsubscribePose,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn half_second() -> f64 {

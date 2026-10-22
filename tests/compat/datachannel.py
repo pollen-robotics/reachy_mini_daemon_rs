@@ -100,8 +100,8 @@ while "channel" not in data or data["channel"].get_property("ready-state").value
 print("data channel open")
 
 assert "version" in ask({"type": "get_version"}), replies
-name = ask({"type": "get_robot_name"})
-assert name["command"] == "get_robot_name" and name["name"], name
+robot = ask({"type": "get_robot_name"})
+assert robot["command"] == "get_robot_name" and "name" in robot, robot
 state = ask({"type": "get_state"})["state"]
 for key in ("head_pose", "antennas", "head_joint_positions", "body_yaw", "motor_mode", "is_move_running"):
     assert key in state, (key, state)
@@ -134,6 +134,23 @@ done = ask(
 )
 assert done == {"status": "ok", "command": "goto_target", "completed": True}, done
 print(f"goto_target completed after {time.monotonic() - t0:.2f} s")
+
+# Settings: each written back with its present value, so the robot keeps them.
+hw = ask({"type": "get_hardware_id"})
+assert "hardware_id" in hw, hw
+name = ask({"type": "get_robot_name"})["name"]
+if name:
+    renamed = ask({"type": "set_robot_name", "name": f"  {name} "})
+    assert renamed == {"command": "set_robot_name", "status": "ok", "name": name}, renamed
+woke = ask({"type": "get_first_wake_up"})
+assert isinstance(woke["is_completed"], bool), woke
+again = ask({"type": "set_first_wake_up", "is_completed": woke["is_completed"]})
+assert again == {"command": "set_first_wake_up", "status": "ok", "is_completed": woke["is_completed"]}, again
+tele = ask({"type": "get_telemetry"})
+assert tele["status"] == "ok" and isinstance(tele["enabled"], bool) and "disabled_by_env" in tele, tele
+same = ask({"type": "set_telemetry", "enabled": tele["enabled"]})
+assert same == {**tele, "command": "set_telemetry"}, same
+print(f"settings: name {name!r}, hardware id {hw['hardware_id']}, first wake-up {woke['is_completed']}, telemetry {tele['enabled']}")
 
 # stop_move cuts a running goto; the goto still answers.
 seen = len(replies)

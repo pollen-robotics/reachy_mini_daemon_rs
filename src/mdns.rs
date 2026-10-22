@@ -17,14 +17,54 @@ const SERVICE_TYPE: &str = "_reachy-mini._tcp";
 const COLLISION: i32 = 3; // AVAHI_ENTRY_GROUP_COLLISION
 const COLLISION_ERROR: &str = "org.freedesktop.Avahi.CollisionError";
 
-/// The persisted rename (utils/robot_name.py), else `--robot-name`'s default.
-pub fn robot_name() -> String {
+/// robot_name.MAX_ROBOT_NAME_LENGTH.
+const MAX_NAME_CHARS: usize = 64;
+
+/// Re-publishes the record under a new name.
+type Rename = Rc<dyn Fn(String)>;
+
+thread_local! {
+    // Set by publish(). Main loop.
+    static RENAME: RefCell<Option<Rename>> = RefCell::default();
+}
+
+/// utils/robot_name.get_robot_name: the persisted rename, if any.
+pub fn stored_name() -> Option<String> {
     std::fs::read_to_string(crate::config::robot_name_path())
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v["name"].as_str().map(str::to_owned))
+        .and_then(|v| v["name"].as_str().map(|n| n.trim().to_owned()))
         .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "reachy_mini".into())
+}
+
+/// The persisted rename, else `--robot-name`'s default.
+pub fn robot_name() -> String {
+    stored_name().unwrap_or_else(|| "reachy_mini".into())
+}
+
+/// robot_name.set_robot_name, applied live to the mDNS record (status reads
+/// the file each time). The stored name (trimmed, capped), None if empty or
+/// unwritable.
+pub fn set_robot_name(name: &str) -> Option<String> {
+    let name: String = name.trim().chars().take(MAX_NAME_CHARS).collect();
+    if name.is_empty() {
+        return None;
+    }
+    let path = crate::config::robot_name_path();
+    let written = std::fs::create_dir_all(path.parent()?).and_then(|_| {
+        std::fs::write(
+            &path,
+            format!("{{\"name\": {}}}", serde_json::Value::from(name.as_str())),
+        )
+    });
+    if let Err(e) = written {
+        eprintln!("robot name: not written: {e}");
+        return None;
+    }
+    if let Some(rename) = RENAME.with_borrow(|r| r.clone()) {
+        rename(name.clone());
+    }
+    Some(name)
 }
 
 /// utils/hardware_id.py: the Pollen audio device's USB serial, hashed so the
@@ -87,24 +127,27 @@ pub fn publish(port: u16, wireless: bool) -> Result<gio::SignalSubscription, gli
     } else {
         "Reachy Mini Lite"
     };
-    let name = robot_name();
-    let mut txt = vec![
-        format!("version={}", env!("CARGO_PKG_VERSION")),
-        format!("robot_name={name}"),
-        "ws_path=/ws/sdk".into(),
-        format!("address={}", local_ip()),
-        format!("model={model}"),
-        "manufacturer=Pollen Robotics".into(),
-        "caps=camera,mic,speaker,motion,apps".into(),
-        "api=rest+ws".into(),
-    ];
-    txt.extend(hardware_id().map(|id| format!("unit_id={id}")));
-    let txt: Vec<Vec<u8>> = txt.into_iter().map(String::into_bytes).collect();
+    let unit_id = hardware_id();
+    let txt = move |name: &str| -> Vec<Vec<u8>> {
+        let mut txt = vec![
+            format!("version={}", env!("CARGO_PKG_VERSION")),
+            format!("robot_name={name}"),
+            "ws_path=/ws/sdk".into(),
+            format!("address={}", local_ip()),
+            format!("model={model}"),
+            "manufacturer=Pollen Robotics".into(),
+            "caps=camera,mic,speaker,motion,apps".into(),
+            "api=rest+ws".into(),
+        ];
+        txt.extend(unit_id.as_ref().map(|id| format!("unit_id={id}")));
+        txt.into_iter().map(String::into_bytes).collect()
+    };
 
     // Adds the record under `name`, else the next free one ("name #2").
     let add = {
         let (conn, group) = (conn.clone(), group.clone());
         move |mut name: String| -> Result<String, glib::Error> {
+            let txt = txt(&name);
             loop {
                 let service = (
                     -1i32,
@@ -131,7 +174,18 @@ pub fn publish(port: u16, wireless: bool) -> Result<gio::SignalSubscription, gli
             Ok(name)
         }
     };
-    let name = Rc::new(RefCell::new(add(name)?));
+    let add = Rc::new(add);
+    let name = Rc::new(RefCell::new(add(robot_name())?));
+    {
+        let (conn, group, add, name) = (conn.clone(), group.clone(), add.clone(), name.clone());
+        let rename: Rename = Rc::new(move |new: String| {
+            match call(&conn, &group, "Reset", None).and_then(|_| add(new)) {
+                Ok(n) => *name.borrow_mut() = n,
+                Err(e) => eprintln!("mDNS: rename failed: {e}"),
+            }
+        });
+        RENAME.set(Some(rename));
+    }
 
     // A collision found later, by probing the network.
     Ok(conn.subscribe_to_signal(

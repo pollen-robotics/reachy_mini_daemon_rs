@@ -505,11 +505,14 @@ motor mode, offsets, recording, goto_target/wake_up/goto_sleep (replied with
 dispatch), clear_incoming_audio, get_state/version/robot_name/imu (null),
 set_head_tracking (`unavailable`), stop_move (the move bin to Null, then
 unlinked: reachymix holds its last value and posts move-ended, so it ends
-like any move; a stopped goto_sleep keeps the torque on). Anything else, and a malformed command,
+like any move; a stopped goto_sleep keeps the torque on), the settings
+(robot name, re-published on mDNS at once; hardware id; first wake-up;
+the telemetry choice, stored though this daemon sends no telemetry), all
+in the Python daemon's files (`src/config.rs`). Anything else, and a
+malformed command,
 gets `{"error", "command"}`: Python leaves `command` out of a parse error,
 which leaves a JS SDK call waiting for its timeout. Not yet: uploads,
-cancel_*, logs, volume, audio config, telemetry, robot name and
-first-wake-up writes, JSON-RPC (sidecar). The typed
+cancel_*, logs, volume, audio config, JSON-RPC (sidecar). The typed
 `gst_webrtc::WebRTCDataChannel` (feature v1_18) is what lets a channel
 cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both
