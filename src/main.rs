@@ -157,9 +157,7 @@ fn main() {
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
     turn::start();
-    if wireless {
-        imu::start();
-    }
+    let imu = wireless.then(imu::start).flatten();
     hub::start_updates();
     // No avahi (a laptop container) only costs discovery.
     let _mdns = mdns::publish(a.port, wireless)
@@ -199,6 +197,9 @@ fn main() {
     // gst::deinit waits for every pipeline: a playing one would hang it.
     motors.speaker.stop();
     media.stop();
+    if let Some(imu) = imu {
+        let _ = imu.set_state(gst::State::Null);
+    }
     // As gst-launch does: tracers write their files when GStreamer goes down.
     // Nothing touches GStreamer after this; the process ends.
     unsafe { gst::deinit() };

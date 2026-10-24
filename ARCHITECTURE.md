@@ -162,9 +162,9 @@ TRACKING (set_head_tracking)
   `async=false`: it must not wait for a preroll buffer, or the pipeline never
   reaches PLAYING and the live source never reads. **`reachyminisrc`** gains the 1 s "no response from the
   motors" error, the hardware-error/voltage register check spread one motor
-  per tick, and a 1 s stats message (`control_loop_stats`). **IMU**: no
-  element; a 20 ms `glib::timeout_add` reads the BMI088 on `/dev/i2c-4` (libc
-  ioctl) and runs Madgwick in `control/imu.rs`; it only feeds JSON.
+  per tick, and a 1 s stats message (`control_loop_stats`). **IMU**: a sensor
+  others can tap, so elements (changed 2026-10-24 from a main-loop timer):
+  `reachyimusrc ! reachymadgwick`, its own pipeline on the shared clock.
   **`reachyfacetrack`**: emit only once it has a target, seed its aim from the
   measured pose, post a face message for `get_tracked_face` (the
   commanded-aim fallback is gone: the `pose` pad is always fed). Pose
@@ -577,7 +577,7 @@ start the index-1 controls go to 100%, as Python's init. Routes
 volume over 100 fails to parse, as Python's ge/le. Same values as the
 Python daemon on the robot (speaker 62, mic 100).
 ### Phase 3: state extras + tracking
-IMU timer (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
+IMU elements (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 `PoseFrame` 30 Hz, `/api/state/imu`; tracking pipeline on `unixfdsrc` + pose
 bridge + `tracking-aim/weight`, `set_head_tracking`/`get_tracked_face`;
 `automatic-body-yaw` on `reachyik`.
@@ -626,20 +626,23 @@ the binary as Ogg (172 KB, `sounds/`), under the names apps use
 ok); play_sound reads only regular files up to 25 MiB (not /dev/zero).
 Every request body is capped at 25 MiB in the guard. `tests/compat/sounds.py`.
 
-IMU (`src/imu.rs`, 2026-10-24): the BMI088 on /dev/i2c-4, configured as
-Pollen's bmi088 library does (±3 g, ±500 °/s, 100 Hz), read every 20 ms by
-a main-loop timer through i2c-dev (an `ioctl` declared like `signal`, no
-crate): accel, gyro, temperature, each once a tick (the library read accel
-and gyro twice). Orientation from a port of ahrs' Madgwick (gain 0.033),
-equal to it within 1e-12 on `scripts/imu_ref.py`'s samples, stepped by the
-measured interval rather than a nominal 20 ms. The temperature keeps the
-datasheet's sign (the library reads ~279 °C below 23 °C). Out: `imu_data`
-on /ws/sdk at 50 Hz (the SDK's `mini.imu`), get_imu, `/api/state/imu`,
-`/api/state/full?with_imu=true` and the state snapshot, null when the
-reading is over 0.5 s old or there is no IMU (Lite, mock bus). On the robot
-`tests/compat/imu.py` passes against both daemons (48.7 Hz here, 49.7 for
-Python; pitch/roll terms equal, yaw drifts in both: no magnetometer); idle
-CPU 17.4% of a core with it, 16.0% before.
+IMU (2026-10-24): two elements in reachy_mini_gst, as any sensor others
+can tap. `reachyimusrc` reads the BMI088 on /dev/i2c-4 (set up as Pollen's
+bmi088 library: ±3 g, ±500 °/s, 100 Hz) through i2c-dev at 50 Hz on the
+pipeline clock, each register block once a tick (the library read accel and
+gyro twice), the temperature with the datasheet's sign (the library reads
+~279 °C below 23 °C); a failed read is skipped with one warning per streak.
+`reachymadgwick` adds the orientation: ahrs' Madgwick (gain 0.033), equal
+within 1e-12 on `scripts/imu_ref.py`'s samples, stepped by buffer timestamps
+rather than a nominal 20 ms. The daemon (`src/imu.rs`) runs `reachyimusrc !
+reachymadgwick ! appsink` as the `imu` pipeline on the system clock, the
+reads off the main loop. Out: `imu_data` on /ws/sdk at 50 Hz (the SDK's
+`mini.imu`), get_imu, `/api/state/imu`, `/api/state/full?with_imu=true` and
+the state snapshot, null when the reading is over 0.5 s old or there is no
+IMU (Lite, mock bus). On the robot `tests/compat/imu.py` passes against both
+daemons (50.3 Hz here, 49.7 for Python; pitch/roll terms equal, yaw drifts
+in both: no magnetometer); idle CPU 18.5% of a core (16.0% without the
+IMU, 17.4% with the first, main-loop version).
 
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
