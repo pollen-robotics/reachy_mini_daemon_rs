@@ -639,7 +639,8 @@ reachymadgwick ! appsink` as the `imu` pipeline on the system clock, the
 reads off the main loop. Out: `imu_data` on /ws/sdk at 50 Hz (the SDK's
 `mini.imu`), get_imu, `/api/state/imu`, `/api/state/full?with_imu=true` and
 the state snapshot, null when the reading is over 0.5 s old or there is no
-IMU (Lite, mock bus). On the robot `tests/compat/imu.py` passes against both
+IMU (Lite, mock bus). On the robot `tests/compat/imu.py` (and get_imu plus
+the snapshot's `imu` in `tests/compat/datachannel.py`) passes against both
 daemons (50.3 Hz here, 49.7 for Python; pitch/roll terms equal, yaw drifts
 in both: no magnetometer); idle CPU 18.5% of a core (16.0% without the
 IMU, 17.4% with the first, main-loop version).

@@ -74,6 +74,7 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
     style="filled,rounded"; fillcolor="#fff4e0"; color="#c08020";
     node [shape=box, style="filled,rounded", fillcolor="#ffe8c0", fontname="sans"];
     api_ws_sdk [label="/ws/sdk\n(Python SDK)"];
+    api_dc [label="WebRTC data + pose channels\n(JS SDK, via webrtcsink)"];
     api_move [label="/api/move/*\nplay/wake_up, play/goto_sleep, recorded,\nset_target, ws/set_target, ws/updates"];
     api_motors [label="/api/motors/*\nstatus, set_mode"];
     api_state [label="/api/state/*\nfull, ws/full, imu, doa"];
@@ -147,6 +148,7 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
             let clip = format!(", ltail={c}");
             edge(&n, "api_ws_sdk", msg, clip.clone());
             edge(&n, "api_state", "last-sample", clip.clone());
+            edge(&n, "api_dc", "get_state, PoseFrame 30 Hz", clip.clone());
             if tap == "pose" {
                 edge(&n, "api_move", "last-sample: where moves start", clip);
             }
@@ -168,6 +170,14 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
             name,
             &format!("{name} pipeline (system clock)"),
         ));
+        if name == "imu"
+            && let Some((n, c)) = anchor(&other, "imu", None)
+        {
+            let clip = format!(", ltail={c}");
+            edge(&n, "api_ws_sdk", "imu_data 50 Hz", clip.clone());
+            edge(&n, "api_state", "imu, full?with_imu", clip.clone());
+            edge(&n, "api_dc", "get_imu, state.imu", clip);
+        }
     }
     if let Some((n, c)) = OTHERS
         .with_borrow(|o| {

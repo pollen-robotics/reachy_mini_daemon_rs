@@ -112,6 +112,12 @@ state = ask({"type": "get_state"})["state"]
 for key in ("head_pose", "antennas", "head_joint_positions", "body_yaw", "motor_mode", "is_move_running"):
     assert key in state, (key, state)
 assert len(state["head_pose"]) == 4 and len(state["head_joint_positions"]) == 7, state
+# The IMU, where the robot has one (null on the mock bus, as Python's sim).
+imu = ask({"type": "get_imu"}, match=lambda r: r.get("command") == "get_imu")["imu"]
+if imu is not None:
+    assert len(imu["quaternion"]) == 4 and 9.0 < sum(a * a for a in imu["accelerometer"]) ** 0.5 < 10.6, imu
+    assert state["imu"] is not None and len(state["imu"]["quaternion"]) == 4, state["imu"]
+print(f"get_imu: {'none' if imu is None else [round(v, 3) for v in imu['quaternion']]}")
 bad = ask({"type": "set_motor_mode", "mode": "floppy"})
 assert bad["command"] == "set_motor_mode" and "error" in bad, bad
 # Python's reply has no `command` here; this daemon's has, so a JS SDK call fails fast.
