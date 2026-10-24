@@ -13,6 +13,7 @@ mod config;
 mod graph;
 mod guard;
 mod hub;
+mod imu;
 mod logs;
 mod mdns;
 mod media;
@@ -156,6 +157,9 @@ fn main() {
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
     turn::start();
+    if wireless {
+        imu::start();
+    }
     hub::start_updates();
     // No avahi (a laptop container) only costs discovery.
     let _mdns = mdns::publish(a.port, wireless)

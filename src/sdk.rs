@@ -126,7 +126,7 @@ fn ok(command: &str) -> Value {
 }
 
 /// StateSnapshot: get_state's `state` and the pose channel's frames. No
-/// face tracking, DoA or IMU yet.
+/// face tracking or DoA yet.
 pub fn state(motors: &Motors) -> Value {
     let (joints, pose) = motors.measured();
     let read = !joints.is_empty() && !pose.is_empty();
@@ -140,7 +140,7 @@ pub fn state(motors: &Motors) -> Value {
         "is_move_running": motors.busy(),
         "face_target": {"detected": false, "x": null, "y": null, "roll": null, "ts": null},
         "doa": null,
-        "imu": null,
+        "imu": crate::imu::latest_json(),
     })
 }
 
@@ -420,8 +420,10 @@ fn dispatch(
                 if written.is_ok() { "ok" } else { "error" },
             ));
         }
-        // No IMU read yet: what IMU-less hardware answers.
-        Message::GetImu => return reply(json!({"command": kind, "imu": null})),
+        // Null on IMU-less hardware, or a stale reading.
+        Message::GetImu => {
+            return reply(json!({"command": kind, "imu": crate::imu::latest_json()}));
+        }
         // No tracking pipeline yet: Python's answer when it can't start.
         Message::SetHeadTracking { enabled } => {
             let status = if enabled { "unavailable" } else { "ok" };

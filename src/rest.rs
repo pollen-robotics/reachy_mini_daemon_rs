@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use soup::prelude::*;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
+use crate::imu::ImuData;
 use crate::motors::Motors;
 use crate::protocol::{DaemonStatus, MotorControlMode};
 use crate::sdk;
@@ -107,9 +108,8 @@ struct FullState {
     /// Not read yet (phase 5): always null.
     #[schema(value_type = Option<Object>)]
     doa: Option<()>,
-    /// Not read yet (phase 3): always null.
-    #[schema(value_type = Option<Object>)]
-    imu: Option<()>,
+    /// With `with_imu`, null without an IMU.
+    imu: Option<ImuData>,
 }
 
 /// routers/state.get_full_state's flags. The target_* ones are accepted and
@@ -129,6 +129,8 @@ struct FullStateQuery {
     with_antenna_positions: bool,
     #[param(default = false)]
     use_pose_matrix: bool,
+    #[param(default = false)]
+    with_imu: bool,
 }
 
 impl FullStateQuery {
@@ -145,6 +147,7 @@ impl FullStateQuery {
             with_body_yaw: flag("with_body_yaw", true),
             with_antenna_positions: flag("with_antenna_positions", true),
             use_pose_matrix: flag("use_pose_matrix", false),
+            with_imu: flag("with_imu", false),
         }
     }
 }
@@ -263,6 +266,7 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
             .and_then(|t| t.format_iso8601())
             .map(|t| t.to_string())
             .ok(),
+        imu: q.with_imu.then(crate::imu::latest).flatten(),
         ..Default::default()
     };
     if !joints.is_empty() && !pose.is_empty() {
@@ -276,10 +280,11 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
     s
 }
 
-/// The latest IMU reading; null until the IMU is read (phase 3).
-#[utoipa::path(get, path = "/api/state/imu", responses((status = 200, body = Option<Object>)))]
-fn get_imu() -> Option<()> {
-    None
+/// The latest IMU reading (m/s², rad/s, w-first quaternion, °C); null
+/// without an IMU or when the reading is stale.
+#[utoipa::path(get, path = "/api/state/imu", responses((status = 200, body = Option<ImuData>)))]
+fn get_imu() -> Option<ImuData> {
+    crate::imu::latest()
 }
 
 /// The microphone array's direction of arrival; null until read (phase 5).

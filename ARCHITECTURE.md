@@ -626,6 +626,21 @@ the binary as Ogg (172 KB, `sounds/`), under the names apps use
 ok); play_sound reads only regular files up to 25 MiB (not /dev/zero).
 Every request body is capped at 25 MiB in the guard. `tests/compat/sounds.py`.
 
+IMU (`src/imu.rs`, 2026-10-24): the BMI088 on /dev/i2c-4, configured as
+Pollen's bmi088 library does (±3 g, ±500 °/s, 100 Hz), read every 20 ms by
+a main-loop timer through i2c-dev (an `ioctl` declared like `signal`, no
+crate): accel, gyro, temperature, each once a tick (the library read accel
+and gyro twice). Orientation from a port of ahrs' Madgwick (gain 0.033),
+equal to it within 1e-12 on `scripts/imu_ref.py`'s samples, stepped by the
+measured interval rather than a nominal 20 ms. The temperature keeps the
+datasheet's sign (the library reads ~279 °C below 23 °C). Out: `imu_data`
+on /ws/sdk at 50 Hz (the SDK's `mini.imu`), get_imu, `/api/state/imu`,
+`/api/state/full?with_imu=true` and the state snapshot, null when the
+reading is over 0.5 s old or there is no IMU (Lite, mock bus). On the robot
+`tests/compat/imu.py` passes against both daemons (48.7 Hz here, 49.7 for
+Python; pitch/roll terms equal, yaw drifts in both: no magnetometer); idle
+CPU 17.4% of a core with it, 16.0% before.
+
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +

@@ -73,6 +73,13 @@ know nothing played.
 
 Fix: 404 with the reason (the Rust daemon does).
 
+### 8. IMU temperature wrong below 23 °C
+`pollen-bmi088-imu-library`, `BMI088.read_temperature`: the datasheet's
+11-bit value is two's complement (below 23 °C it goes negative), but the
+library never subtracts 2048, so 22.9 °C reads as about 278.9 °C. Not seen
+on a running robot (its IMU sits at ~30 °C), but a cold boot in a cool room
+reports it. Fix: `if raw > 1023: raw -= 2048` before `* 0.125 + 23`.
+
 ## Cheap wins
 
 - **`clear_player`'s comment points at the wrong buffer.**
@@ -91,10 +98,15 @@ Fix: 404 with the reason (the Rust daemon does).
   sound to a temp file only for `playbin` to read it back, then deletes it.
   `appsrc`/`giostreamsrc` can play the bytes, with no disk write on the eMMC
   and no orphan-file eviction.
-- **Messages to SDK clients.** On the robot a `/ws/sdk` client receives
-  about 150 messages/s from the Python daemon against 100 from the Rust one
-  (joint_positions + head_pose at 50 Hz). The extra 50/s are worth
-  identifying: at 50 Hz they cost CPU on both ends and Wi-Fi airtime.
+- **`imu_data` to every SDK client at 50 Hz.** The 150 messages/s a
+  `/ws/sdk` client gets (the Rust daemon sent 100 before it had the IMU)
+  are joint_positions, head_pose and imu_data, each at 50 Hz, whether or not
+  the client reads `mini.imu`. An opt-in (like the data channel's
+  subscribe_pose) would cut a third of the traffic for most apps; the Rust
+  daemon mirrors Python for now.
+- **Six I2C transactions where four do.** `bmi088.get_quat` reads the
+  accelerometer and gyroscope again right after `_read_imu` read them, every
+  20 ms in the control loop. Pass the readings to the filter instead.
 - **Startup.** Python takes 9.6 s from `systemctl start` to answering
   `/api/daemon/status`, the Rust daemon 0.34 s. Profiling the imports
   (`python -X importtime`) is the cheap first step; the scipy removal
