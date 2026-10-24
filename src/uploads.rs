@@ -367,6 +367,8 @@ pub fn handle(motors: &Rc<Motors>, cmd: Command) {
                                 None if m.stopped() => end["cancelled"] = true.into(),
                                 None => end["finished"] = true.into(),
                             }
+                            // As Python: a song longer than its move ends with it.
+                            m.stop_move_sound();
                             broadcast(end);
                         }),
                     )

@@ -255,6 +255,11 @@ async fn fetch(name: &str, repo: &Path) -> Result<PathBuf, String> {
     // Files sit in place, not in shared blobs: the old revision is a full copy.
     if let Some(old) = old.filter(|o| *o != dir) {
         let _ = std::fs::remove_dir_all(old);
+        // A snapshot huggingface_hub wrote links into blobs/; ours don't.
+        let left = std::fs::read_dir(repo.join("snapshots")).map_or(0, |d| d.count());
+        if left == 1 {
+            let _ = std::fs::remove_dir_all(repo.join("blobs"));
+        }
     }
     if fetched > 0 {
         eprintln!(
@@ -322,12 +327,17 @@ mod tests {
         let repo = repo_dir(name).unwrap();
         let old = repo.join("snapshots/deadbeef");
         std::fs::create_dir_all(&old).unwrap();
+        // As huggingface_hub lays it out: the snapshot links into blobs/.
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::write(repo.join("blobs/0123abcd"), "{}").unwrap();
+        std::os::unix::fs::symlink("../../blobs/0123abcd", old.join("old.json")).unwrap();
         std::fs::create_dir_all(repo.join("refs")).unwrap();
         std::fs::write(repo.join("refs/main"), "deadbeef").unwrap();
         let dir = glib::MainContext::default()
             .block_on(snapshot(name))
             .unwrap();
         assert!(dir.join("README.md").is_file() && dir != old && !old.exists());
+        assert!(!repo.join("blobs").exists(), "orphan blobs left");
         assert_eq!(snapshot_dir(name), Some(dir));
         std::fs::remove_dir_all(cache).unwrap();
     }

@@ -232,6 +232,8 @@ impl Motors {
         bin.sync_state_with_parent().unwrap();
         *self.running.borrow_mut() = Some((bin, on_end));
         self.stopped.set(false);
+        // The last move's sound, if still kept, isn't this one's.
+        self.sound.take();
         // The diagram with the move bin, once its caps are negotiated.
         let (pipeline, sounds) = (self.pipeline.clone(), self.speaker.sounds());
         glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
@@ -247,9 +249,7 @@ impl Motors {
             return false;
         };
         self.stopped.set(true);
-        if let Some(sound) = self.sound.take() {
-            self.speaker.stop_one(&sound);
-        }
+        self.stop_move_sound();
         // Stopped first: an unlinked source pushing would error the pipeline.
         let _ = bin.set_state(gst::State::Null);
         if let Some(src) = bin.static_pad("src") {
@@ -263,6 +263,13 @@ impl Motors {
         *self.sound.borrow_mut() = Some(sound);
     }
 
+    /// Stops the sound of the move that ran last, if any.
+    pub fn stop_move_sound(&self) {
+        if let Some(sound) = self.sound.take() {
+            self.speaker.stop_one(&sound);
+        }
+    }
+
     /// The move that just ended was stopped, not played out.
     pub fn stopped(&self) -> bool {
         self.stopped.get()
@@ -271,8 +278,7 @@ impl Motors {
     /// On reachymix-move-ended: drops the finished move, returns what to run.
     pub fn move_ended(&self) -> Option<OnEnd> {
         let (bin, on_end) = self.running.take()?;
-        // Played out: its sound finishes on its own.
-        self.sound.take();
+        // The sound stays known to on_end, which may stop it (uploads do).
         let _ = bin.set_state(gst::State::Null);
         let _ = self.pipeline.remove(&bin);
         Some(on_end)
