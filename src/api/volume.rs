@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use soup::gio;
 use utoipa::{OpenApi, ToSchema};
 
-use crate::motors::Motors;
-use crate::rest::{HttpError, error, reply, route};
+use crate::api::rest::{HttpError, error, reply, route};
+use crate::control::motors::Motors;
 
 #[derive(OpenApi)]
 #[openapi(paths(get_volume, set_volume, get_microphone_volume, set_microphone_volume))]
@@ -214,7 +214,7 @@ fn get_volume(msg: &soup::ServerMessage) {
 #[utoipa::path(post, path = "/api/volume/set", request_body = VolumeRequest, responses((status = 200, body = VolumeResponse), (status = 422, body = HttpError), (status = 500, body = HttpError)))]
 fn set_volume(msg: &soup::ServerMessage, motors: Rc<Motors>) {
     write(msg, Device::Speaker, "Failed to set volume", move || {
-        crate::sounds::play(&motors, "impatient1.wav");
+        crate::api::sounds::play(&motors, "impatient1.wav");
     })
 }
 

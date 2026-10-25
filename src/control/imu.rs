@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use utoipa::ToSchema;
 
-use crate::motors::{make, tap};
+use crate::control::motors::{make, tap};
 
 /// IMU_CACHE_FRESH_S: older, the reading is reported as absent.
 const FRESH: Duration = Duration::from_millis(500);
@@ -66,7 +66,7 @@ pub fn latest_json() -> Value {
 fn publish(data: ImuData) {
     let mut msg = json!(data);
     msg["type"] = "imu_data".into();
-    crate::sdk::broadcast(&msg.to_string());
+    crate::api::sdk::broadcast(&msg.to_string());
     LATEST.set(Some((data, Instant::now())));
 }
 

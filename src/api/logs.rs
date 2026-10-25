@@ -14,7 +14,7 @@ use serde_json::json;
 use soup::gio;
 use soup::prelude::*;
 
-use crate::sdk::Reply;
+use crate::api::sdk::Reply;
 
 const JOURNALCTL: [&str; 9] = [
     "journalctl",

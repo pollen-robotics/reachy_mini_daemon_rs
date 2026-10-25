@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use soup::prelude::*;
 use utoipa::{OpenApi, ToSchema};
 
-use crate::motors::{Motors, make};
-use crate::rest::{HttpError, error, reply, route};
+use crate::api::rest::{HttpError, error, reply, route};
+use crate::control::motors::{Motors, make};
 
 #[derive(OpenApi)]
 #[openapi(paths(
@@ -41,12 +41,18 @@ const MAX_BYTES: u64 = 25 * 1024 * 1024;
 
 /// reachy_mini/assets' sounds, by the name apps use.
 const ASSETS: [(&str, &[u8]); 6] = [
-    ("confused1.wav", include_bytes!("../sounds/confused1.ogg")),
-    ("count.wav", include_bytes!("../sounds/count.ogg")),
-    ("dance1.wav", include_bytes!("../sounds/dance1.ogg")),
-    ("go_sleep.wav", include_bytes!("../sounds/go_sleep.ogg")),
-    ("impatient1.wav", include_bytes!("../sounds/impatient1.ogg")),
-    ("wake_up.wav", include_bytes!("../sounds/wake_up.ogg")),
+    (
+        "confused1.wav",
+        include_bytes!("../../sounds/confused1.ogg"),
+    ),
+    ("count.wav", include_bytes!("../../sounds/count.ogg")),
+    ("dance1.wav", include_bytes!("../../sounds/dance1.ogg")),
+    ("go_sleep.wav", include_bytes!("../../sounds/go_sleep.ogg")),
+    (
+        "impatient1.wav",
+        include_bytes!("../../sounds/impatient1.ogg"),
+    ),
+    ("wake_up.wav", include_bytes!("../../sounds/wake_up.ogg")),
 ];
 
 pub fn asset(name: &str) -> Option<glib::Bytes> {
@@ -241,7 +247,7 @@ pub fn play(motors: &Motors, file: &str) -> bool {
     };
     let speaker = &motors.speaker;
     speaker.stop();
-    speaker.play(sound, speaker.now() + crate::moves::START_MARGIN);
+    speaker.play(sound, speaker.now() + crate::control::moves::START_MARGIN);
     true
 }
 

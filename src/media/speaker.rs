@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use gst::prelude::*;
 
-use crate::motors::make;
+use crate::control::motors::make;
 
 /// audio_utils.DEFAULT_SPEAKER_EQ_GAINS (dB): the head shell's resonance.
 const DEFAULT_EQ: [f64; 10] = [
@@ -292,7 +292,7 @@ mod tests {
         eprintln!("{state:?} after {opened:?}");
         assert_eq!(state, gst::State::Playing);
         assert!(
-            opened < Duration::from_nanos(crate::moves::START_MARGIN.nseconds()),
+            opened < Duration::from_nanos(crate::control::moves::START_MARGIN.nseconds()),
             "{opened:?}"
         );
         let start = Instant::now();
@@ -332,12 +332,12 @@ mod tests {
 
         // No lead, with the margin moves use: nothing may be cut.
         drain(&speaker);
-        let at = speaker.now() + crate::moves::START_MARGIN;
+        let at = speaker.now() + crate::control::moves::START_MARGIN;
         let heard = onset(&speaker, wav(0.0), at).expect("the tone is played");
         let error = ms(heard) - ms(at);
         eprintln!(
             "no lead: heard {error:+.1} ms off (margin {})",
-            crate::moves::START_MARGIN
+            crate::control::moves::START_MARGIN
         );
         assert!(error.abs() < 20.0, "no lead: heard {error:+.1} ms off");
 

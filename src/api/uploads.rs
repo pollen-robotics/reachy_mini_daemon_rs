@@ -19,8 +19,8 @@ use serde_json::json;
 use soup::gio;
 use soup::prelude::*;
 
-use crate::motors::Motors;
-use crate::moves::{self, Move};
+use crate::control::motors::Motors;
+use crate::control::moves::{self, Move};
 
 /// _upload_max_active_slots, per kind; also the finished uploads held
 /// until played (Python keeps those unbounded, here they're RAM).
@@ -120,8 +120,8 @@ thread_local! {
 /// To /ws/sdk and every data channel, as broadcast_to_all_clients.
 fn broadcast(v: serde_json::Value) {
     let text = v.to_string();
-    crate::sdk::broadcast(&text);
-    crate::channel::broadcast(&text);
+    crate::api::sdk::broadcast(&text);
+    crate::media::channel::broadcast(&text);
 }
 
 fn evict(slots: &mut HashMap<String, Slot>, what: &str) {

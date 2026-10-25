@@ -17,9 +17,9 @@ use std::rc::Rc;
 
 use gst::prelude::*;
 
-use crate::protocol::MotorControlMode;
-use crate::record::Recorder;
-use crate::speaker::Speaker;
+use crate::api::protocol::MotorControlMode;
+use crate::control::record::Recorder;
+use crate::media::speaker::Speaker;
 
 /// Called from the source's streaming thread with each sample's values.
 pub type OnSample = Box<dyn Fn(&[f64]) + Send + Sync>;

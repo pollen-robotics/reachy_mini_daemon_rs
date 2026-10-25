@@ -8,27 +8,12 @@
 //! `--mock-bus` runs the motor pipeline on a simulated bus (gstreachymini's
 //! mockbus), for clients without a robot.
 
-mod channel;
+mod api;
 mod config;
+mod control;
 mod graph;
-mod guard;
-mod hub;
-mod imu;
-mod logs;
 mod mdns;
 mod media;
-mod motors;
-mod moves;
-mod protocol;
-mod record;
-mod rest;
-mod sdk;
-mod sounds;
-mod speaker;
-mod tracking;
-mod turn;
-mod uploads;
-mod volume;
 
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +21,10 @@ use std::time::Duration;
 
 use gst::prelude::*;
 use soup::prelude::*;
+
+use api::{guard, logs, protocol, rest, sdk, sounds, volume};
+use control::{hub, imu, motors, moves};
+use media::{channel, speaker, tracking, turn};
 
 static QUIT: AtomicBool = AtomicBool::new(false);
 

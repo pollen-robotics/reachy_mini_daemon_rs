@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gst::prelude::*;
 use serde_json::{Value, json};
 
-use crate::motors::{make, tap};
+use crate::control::motors::{make, tap};
 
 pub struct Recorder {
     valve: gst::Element,

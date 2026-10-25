@@ -14,6 +14,11 @@
 //! Each consumer also gets the data channels (channel.rs). On the mock bus
 //! test sources stand in for the camera and the mic.
 
+pub mod channel;
+pub mod speaker;
+pub mod tracking;
+pub mod turn;
+
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -22,8 +27,8 @@ use std::sync::{Arc, Mutex};
 
 use gst::prelude::*;
 
-use crate::motors::make;
-use crate::speaker::Output;
+use crate::control::motors::make;
+use crate::media::speaker::Output;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static RELEASED: AtomicBool = AtomicBool::new(false);
@@ -201,8 +206,8 @@ fn on_consumers(
         let peer: String = args[1].get().ok()?;
         let webrtcbin: gst::Element = args[2].get().ok()?;
         webrtcbin.set_property("latency", RX_JITTER_LATENCY_MS);
-        crate::channel::added(&peer, &webrtcbin);
-        crate::turn::add_to(&webrtcbin);
+        crate::media::channel::added(&peer, &webrtcbin);
+        crate::media::turn::add_to(&webrtcbin);
         let mut i = 0i32;
         while let Some(t) = webrtcbin.emit_by_name::<Option<glib::Object>>("get-transceiver", &[&i])
         {
@@ -220,7 +225,7 @@ fn on_consumers(
     let inc = incoming.clone();
     webrtc.connect("consumer-removed", false, move |args| {
         let peer: String = args[1].get().ok()?;
-        crate::channel::removed(&peer);
+        crate::media::channel::removed(&peer);
         if let Some((pipeline, pad, probe)) = inc.lock().unwrap().remove(&peer) {
             pad.remove_probe(probe);
             let _ = pipeline.set_state(gst::State::Null);
@@ -376,7 +381,10 @@ impl Sender {
                             if let (Some(s), Some(p)) = (e.structure(), pipeline.upgrade())
                                 && s.name() == "reachyfacetrack-face"
                             {
-                                crate::tracking::on_face(s, p.base_time().unwrap_or_default());
+                                crate::media::tracking::on_face(
+                                    s,
+                                    p.base_time().unwrap_or_default(),
+                                );
                             }
                         }
                         _ => (),
@@ -425,8 +433,8 @@ impl Sender {
             return Ok(());
         };
         let mut size = gst::Caps::builder("video/x-raw")
-            .field("width", crate::tracking::WIDTH)
-            .field("height", crate::tracking::HEIGHT);
+            .field("width", crate::media::tracking::WIDTH)
+            .field("height", crate::media::tracking::HEIGHT);
         if !mock {
             size = size.field("format", "YUY2");
         }
@@ -435,7 +443,7 @@ impl Sender {
         let queue = make("queue", "small_queue");
         queue.set_property_from_str("leaky", "downstream");
         queue.set_property("max-size-buffers", 1u32);
-        let sink = crate::tracking::build(mock, mix).map_or_else(
+        let sink = crate::media::tracking::build(mock, mix).map_or_else(
             |e| {
                 eprintln!("tracking: unavailable ({e})");
                 let s = make("fakesink", "small_sink");
@@ -503,8 +511,8 @@ impl Sender {
 impl Drop for Sender {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
-        crate::channel::forget_all();
-        crate::tracking::forget();
+        crate::media::channel::forget_all();
+        crate::media::tracking::forget();
         for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
             let _ = pipeline.set_state(gst::State::Null);
         }

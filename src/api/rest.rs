@@ -15,10 +15,10 @@ use serde::{Deserialize, Serialize};
 use soup::prelude::*;
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
-use crate::imu::ImuData;
-use crate::motors::Motors;
-use crate::protocol::{DaemonStatus, MotorControlMode};
-use crate::sdk;
+use crate::api::protocol::{DaemonStatus, MotorControlMode};
+use crate::api::sdk;
+use crate::control::imu::ImuData;
+use crate::control::motors::Motors;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -266,7 +266,7 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
             .and_then(|t| t.format_iso8601())
             .map(|t| t.to_string())
             .ok(),
-        imu: q.with_imu.then(crate::imu::latest).flatten(),
+        imu: q.with_imu.then(crate::control::imu::latest).flatten(),
         ..Default::default()
     };
     if !joints.is_empty() && !pose.is_empty() {
@@ -284,7 +284,7 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
 /// without an IMU or when the reading is stale.
 #[utoipa::path(get, path = "/api/state/imu", responses((status = 200, body = Option<ImuData>)))]
 fn get_imu() -> Option<ImuData> {
-    crate::imu::latest()
+    crate::control::imu::latest()
 }
 
 /// The microphone array's direction of arrival; null until read (phase 5).
@@ -308,9 +308,9 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
         route(server, "GET", path, move |msg, _| f(msg));
     };
     let spec = ApiDoc::openapi()
-        .merge_from(crate::moves::MoveApi::openapi())
-        .merge_from(crate::sounds::SoundApi::openapi())
-        .merge_from(crate::volume::VolumeApi::openapi())
+        .merge_from(crate::control::moves::MoveApi::openapi())
+        .merge_from(crate::api::sounds::SoundApi::openapi())
+        .merge_from(crate::api::volume::VolumeApi::openapi())
         .to_json()
         .expect("plain data");
     get(

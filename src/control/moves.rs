@@ -18,9 +18,9 @@ use serde_json::json;
 use soup::prelude::*;
 use utoipa::{OpenApi, ToSchema};
 
-use crate::motors::{Leg, Motors};
-use crate::protocol::GotoTask;
-use crate::rest::{AnyPose, HttpError, error, reply, route};
+use crate::api::protocol::GotoTask;
+use crate::api::rest::{AnyPose, HttpError, error, reply, route};
+use crate::control::motors::{Leg, Motors};
 
 #[derive(OpenApi)]
 #[openapi(paths(
@@ -43,9 +43,9 @@ thread_local! {
 }
 
 // shortcut: shipped in the binary until they're in the emotions library.
-const WAKE_UP: &[u8] = include_bytes!("../moves/wake_up.json");
-const WAKE_UP_SOUND: &[u8] = include_bytes!("../moves/wake_up.ogg");
-const GOTO_SLEEP: &[u8] = include_bytes!("../moves/goto_sleep.json");
+const WAKE_UP: &[u8] = include_bytes!("../../moves/wake_up.json");
+const WAKE_UP_SOUND: &[u8] = include_bytes!("../../moves/wake_up.ogg");
+const GOTO_SLEEP: &[u8] = include_bytes!("../../moves/goto_sleep.json");
 
 /// recorded_move.SOUND_EXTENSIONS: a move's sound is the file beside it with
 /// the same name, the first of these found.
@@ -252,7 +252,7 @@ pub fn play(motors: &Rc<Motors>, what: Move, done: Done) {
 /// `*.json` there and in `data/`. None if the name isn't a dataset id or the
 /// dataset isn't cached.
 fn dataset(name: &str) -> Option<BTreeMap<String, PathBuf>> {
-    let repo = crate::hub::repo_dir(name)?;
+    let repo = crate::control::hub::repo_dir(name)?;
     let rev = std::fs::read_to_string(repo.join("refs/main")).ok()?;
     let dir = repo.join("snapshots").join(rev.trim());
     let mut moves = BTreeMap::new();
@@ -358,7 +358,7 @@ pub fn goto_sleep(motors: &Motors) -> Move<'static> {
     Move::Recorded {
         json: glib::Bytes::from_static(GOTO_SLEEP),
         // Backend.goto_sleep plays the asset as the head starts down.
-        sound: crate::sounds::asset("go_sleep.wav"),
+        sound: crate::api::sounds::asset("go_sleep.wav"),
         torque_off: true,
         lead: 0.0,
     }
@@ -370,7 +370,7 @@ pub async fn ensure_dataset(name: &str) -> bool {
     if dataset(name).is_some() {
         return true;
     }
-    match crate::hub::snapshot(name).await {
+    match crate::control::hub::snapshot(name).await {
         Ok(_) => dataset(name).is_some(),
         Err(e) => {
             eprintln!("hub: {name}: {e}");

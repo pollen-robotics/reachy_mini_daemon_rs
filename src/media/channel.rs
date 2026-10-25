@@ -17,8 +17,8 @@ use gst::prelude::*;
 use gst_webrtc::WebRTCDataChannel;
 use serde_json::json;
 
+use crate::control::motors::Motors;
 use crate::media::Media;
-use crate::motors::Motors;
 
 /// media_server.POSE_PUSH_INTERVAL_MS.
 const POSE_INTERVAL: Duration = Duration::from_millis(33);
@@ -119,14 +119,14 @@ pub fn removed(peer: &str) {
     let peer = peer.to_owned();
     glib::MainContext::default().invoke(move || {
         PEERS.with_borrow_mut(|peers| peers.remove(&peer));
-        crate::logs::unsubscribe(&peer);
+        crate::api::logs::unsubscribe(&peer);
     });
 }
 
 /// The media pipeline went down: its consumers with it. Main loop.
 pub fn forget_all() {
     PEERS.with_borrow_mut(|peers| peers.clear());
-    crate::logs::unsubscribe_all();
+    crate::api::logs::unsubscribe_all();
 }
 
 fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {
@@ -134,7 +134,7 @@ fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {
         return;
     };
     let reply = Rc::new(move |v: serde_json::Value| send(&channel, &v.to_string()));
-    crate::sdk::handle(&motors, &media, text.as_bytes(), Some(peer), reply);
+    crate::api::sdk::handle(&motors, &media, text.as_bytes(), Some(peer), reply);
 }
 
 /// subscribe_pose / unsubscribe_pose. The pose channel stays open once
@@ -198,7 +198,7 @@ fn push_pose(motors: &Motors) -> glib::ControlFlow {
     }
     let seq = SEQ.get() + 1;
     SEQ.set(seq);
-    let frame = json!({"state": crate::sdk::state(motors), "seq": seq}).to_string();
+    let frame = json!({"state": crate::api::sdk::state(motors), "seq": seq}).to_string();
     for channel in channels {
         channel.send_string(Some(&frame));
     }

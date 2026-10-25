@@ -21,7 +21,7 @@ const HUB: &str = "https://huggingface.co";
 
 /// recorded_move.DEFAULT_DATASETS: public, so fetched with no token.
 pub const DEFAULTS: [&str; 2] = [
-    crate::moves::EMOTIONS,
+    crate::control::moves::EMOTIONS,
     "pollen-robotics/reachy-mini-dances-library",
 ];
 

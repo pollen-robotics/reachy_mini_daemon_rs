@@ -258,7 +258,7 @@ mod tests {
 
     #[test]
     fn parses_everything_the_python_sdk_sends() {
-        let lines = include_str!("../tests/fixtures/sdk_commands.jsonl");
+        let lines = include_str!("../../tests/fixtures/sdk_commands.jsonl");
         let mut types = std::collections::BTreeSet::new();
         for line in lines.lines() {
             let msg: Message = serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line}"));

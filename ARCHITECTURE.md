@@ -187,7 +187,7 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
 - Middleware ported from `main.py`/`middleware.py` as one request filter on
   `SoupServer`: CORS regex (localhost, `tauri://`, `capacitor://`),
   LocalNetworkGuard (Host/Origin), 25 MiB limit on sounds upload. The filter
-  is the `request-read` signal (`src/guard.rs`): an early handler on "/" never
+  is the `request-read` signal (`src/api/guard.rs`): an early handler on "/" never
   fires, since early and normal handlers share one path map and each route's
   own entry shadows it. mDNS: `org.freedesktop.Avahi.EntryGroup` over the
   system bus (`src/mdns.rs`), same TXT record; a name collision, local or
@@ -221,9 +221,9 @@ The daemon is standalone: once the Python daemon is gone, nothing else
 describes the API, so the spec comes from the Rust types. `utoipa` derives
 `ToSchema` on the wire types and `#[utoipa::path]` documents each REST
 handler; the daemon serves the OpenAPI 3.1 spec at `/openapi.json` and
-FastAPI's Swagger UI page at `/docs` (`src/rest.rs`). `tests/compat/rest.py`
+FastAPI's Swagger UI page at `/docs` (`src/api/rest.rs`). `tests/compat/rest.py`
 checks every Rust operation is one Python's spec has, the port's progress
-meter while both exist. The `/ws/sdk` messages in `src/protocol.rs` get the
+meter while both exist. The `/ws/sdk` messages in `src/api/protocol.rs` get the
 same derive, and their schemas go out as OpenAPI components (JSON Schema
 2020-12 in 3.1). The SDK repos generate from it with their own tools: `json-schema-to-typescript` → `ts/lib/types.ts`,
 `datamodel-code-generator` → `io/protocol.py` (byte-identical JSON, so the
@@ -275,11 +275,14 @@ SDK, desktop, mobile, conversation app, BLE service, tray, flasher, spaces).
 
 ```
 reachy_mini_daemon/            # this repo, one crate
-  src/                         # main (GLib main loop; SIGINT/SIGTERM via a libc handler setting an atomic that a
-                               #   glib timer polls: glib 0.22 ships no unix signal or fd source), config (Python CLI flag names),
-                               #   protocol (serde port of io/protocol.py + JSON-RPC + chunking, fixtures test),
-                               #   control/ (pipelines + handle, imu timer), dispatch, http/ (SoupServer: ws_sdk, rest, guard),
-                               #   media/, relay, app_lock, sidecar/ (spawn, proxy, rpc bridge), mdns, uploads, logs
+  src/main.rs                  # GLib main loop; SIGINT/SIGTERM via a libc handler setting an atomic that a
+                               #   glib timer polls (glib 0.22 ships no unix signal or fd source); CLI flags
+  src/{config,mdns,graph}.rs   # the Python daemon's files, the avahi record, the whole-daemon diagram
+  src/control/                 # motor + IMU pipelines and what they play: motors, moves, record, imu, hub
+  src/media/                   # camera/mic/WebRTC pipeline (mod.rs), data channels, TURN, tracking, speaker
+  src/api/                     # SoupServer side: protocol, sdk (/ws/sdk + dispatch), rest, guard, sounds,
+                               #   volume, logs, uploads
+                               # later: relay, app_lock, sidecar/ (spawn, proxy, rpc bridge)
   docker/                      # reachy_mini_gst's images + libsoup-3.0-dev (native and arm64)
 ../reachy_mini_gst/            # plugin, path dependency, linked as rlib; gets reachymix + element changes
 ```
@@ -329,7 +332,7 @@ and sink costs nothing visible.
    responder on the pty master (ping/read/write/sync_read/sync_write, CRC16,
    position echoes goal, injectable error/silence): this doubles as the
    no-hardware "mockup sim".
-2. `src/protocol.rs`: the `/ws/sdk` contract only. The Python SDK sends 15
+2. `src/api/protocol.rs`: the `/ws/sdk` contract only. The Python SDK sends 15
    command types plus the goto task there; the other ~40 live commands are the
    JS SDK's data-channel ones and come with phase 2. Fixtures are not written
    by hand: `tests/compat/capture_sdk_commands.py` calls the real `ReachyMini`
@@ -411,7 +414,7 @@ IMU and motor data later) is placed or stamped in absolute clock time,
 running time + the pipeline's base time, so it can be collected and
 compared on that one timeline.
 
-Sounds (2026-10-21): one short pipeline per sound (`src/speaker.rs`),
+Sounds (2026-10-21): one short pipeline per sound (`src/media/speaker.rs`),
 `giostreamsrc ! decodebin ! audioconvert ! F32 ! equalizer-10bands !
 audiodynamic ! audioconvert ! audioresample ! alsasink
 device=reachymini_audio_sink`, into the robot's dmix device (`~/.asoundrc`),
@@ -454,7 +457,7 @@ emotions after a glide). A mic measurement
 (`arecord` on dsnoop, cross-correlated) proved unreliable, random even
 with the motors off.
 
-Dataset download (`src/hub.rs`, 2026-10-22): a dataset not in the cache is
+Dataset download (`src/control/hub.rs`, 2026-10-22): a dataset not in the cache is
 fetched before the move plays or lists, as RecordedMoves' fallback: the
 hub's revision API, then each file missing from `snapshots/<sha>/` spliced
 from a `soup::Session` stream to disk, `refs/main` written last. Files go
@@ -506,7 +509,7 @@ reproduced. Two listeners for 2 min, camera on: on the robot (localhost)
 the largest gap between joint_positions is 23 ms, over Wi-Fi 131 ms, both
 receiving all 6000: the daemon broadcasts steadily, the jitter is Wi-Fi's.
 
-Status 2026-10-22, data channels (`src/channel.rs`): each consumer gets an
+Status 2026-10-22, data channels (`src/media/channel.rs`): each consumer gets an
 ordered `data` channel at consumer-added, before the offer. Its commands go
 through the same `sdk::handle` as `/ws/sdk`, with a reply callback (dropped
 on `/ws/sdk`, as Python). Replies over 60 kB go out as `message_chunk`
@@ -522,10 +525,10 @@ like any move; a stopped goto_sleep keeps the torque on), the settings
 (robot name, re-published on mDNS at once; hardware id; first wake-up;
 the telemetry choice, stored though this daemon sends no telemetry), all
 in the Python daemon's files (`src/config.rs`), the volumes (below),
-subscribe_logs/unsubscribe_logs (`src/logs.rs`: one `journalctl -u
+subscribe_logs/unsubscribe_logs (`src/api/logs.rs`: one `journalctl -u
 reachy-mini-daemon -b -f -n 100 --output short-iso` per follower, a gio
 subprocess read on the main loop, killed when the peer unsubscribes or
-leaves; `/logs/ws/daemon` is the same follower), uploads (`src/uploads.rs`:
+leaves; `/logs/ws/daemon` is the same follower), uploads (`src/api/uploads.rs`:
 move and audio slots by upload_id, in-order chunks, json or gzip+base64
 moves decoded with gio's ZlibDecompressor under a 64 MB cap, audio kept in
 memory rather than a temp file since the speaker plays bytes;
@@ -556,7 +559,7 @@ cross from webrtcsink's threads to the main loop. On the robot
 `tests/compat/datachannel.py` (a webrtcsrc consumer) passes against both
 daemons: 30.2 Hz of pose frames, goto_target completed after 0.52 s.
 
-TURN (`src/turn.rs`), as webrtc_utils.TurnCredentials: Cloudflare
+TURN (`src/media/turn.rs`), as webrtc_utils.TurnCredentials: Cloudflare
 credentials from `REACHY_TURN_URL` (default the fastrtc/turn-service Space,
 HTTPS only, `REACHY_TURN_TTL` 600 s), fetched with a `soup::Session` on the
 main loop at half their TTL, 30 s after a failure. consumer-added adds the
@@ -566,7 +569,7 @@ login stays Python's (the sidecar's later). `turn_enabled: false` in
 daemon_config.json turns it off. On the robot: 6 Cloudflare servers, and
 the offer carries `typ relay` candidates.
 
-Volume (`src/volume.rs`), moved up from phase 5 because the data channel
+Volume (`src/api/volume.rs`), moved up from phase 5 because the data channel
 needs it: the card found in /proc/asound/cards, its playback/capture
 controls from `amixer scontents`, read and set with `amixer` as
 volume_control_linux's ALSA backend does (no GStreamer element drives a
@@ -582,7 +585,7 @@ IMU elements (+ `scripts/imu_ref.py` vs `ahrs.Madgwick`), hardware-error check,
 bridge + `tracking-aim/weight`, `set_head_tracking`/`get_tracked_face`;
 `automatic-body-yaw` on `reachyik`.
 
-WebRTC, first step (2026-10-22, `src/media.rs`): the camera pipeline became
+WebRTC, first step (2026-10-22, `src/media/mod.rs`): the camera pipeline became
 media_server's sender pipeline: the camera `tee`s to the IPC branch and to
 `webrtcsink` (`video-caps=video/x-h264` on the robot: v4l2h264enc), the mic
 (`alsasrc device=reachymini_audio_src`) feeds it too; `run-signalling-server`
@@ -613,7 +616,7 @@ daemon plays each client's audio; by ear: pending. Not yet: the head
 wobbler on that audio (phase 3), the data and pose channels, TURN, the
 central relay.
 
-Sound routes (2026-10-21, `src/sounds.rs`): `play_sound` resolves `file`
+Sound routes (2026-10-21, `src/api/sounds.rs`): `play_sound` resolves `file`
 as routers/media.py does (an upload's name, a path on the robot, an asset
 name) and plays it through the speaker 150 ms ahead, stopping what plays;
 `stop_sound` stops every sound; `sounds`, `sounds/upload`,
@@ -634,7 +637,7 @@ gyro twice), the temperature with the datasheet's sign (the library reads
 ~279 °C below 23 °C); a failed read is skipped with one warning per streak.
 `reachymadgwick` adds the orientation: ahrs' Madgwick (gain 0.033), equal
 within 1e-12 on `scripts/imu_ref.py`'s samples, stepped by buffer timestamps
-rather than a nominal 20 ms. The daemon (`src/imu.rs`) runs `reachyimusrc !
+rather than a nominal 20 ms. The daemon (`src/control/imu.rs`) runs `reachyimusrc !
 reachymadgwick ! appsink` as the `imu` pipeline on the system clock, the
 reads off the main loop. Out: `imu_data` on /ws/sdk at 50 Hz (the SDK's
 `mini.imu`), get_imu, `/api/state/imu`, `/api/state/full?with_imu=true` and
@@ -645,7 +648,7 @@ daemons (50.3 Hz here, 49.7 for Python; pitch/roll terms equal, yaw drifts
 in both: no magnetometer); idle CPU 18.5% of a core (16.0% without the
 IMU, 17.4% with the first, main-loop version).
 
-Head tracking (`src/tracking.rs`, 2026-10-24, reworked 2026-10-25): the
+Head tracking (`src/media/tracking.rs`, 2026-10-24, reworked 2026-10-25): the
 tracker reads the camera's second ISP output (libcamerasrc `src_0`, 320x180
 YUY2: the ISP scales, no copy of the 720p frame), built with the media
 pipeline behind a `valve`. Closed, the valve drops frames before any work:

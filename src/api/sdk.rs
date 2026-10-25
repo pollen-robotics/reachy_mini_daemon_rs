@@ -11,14 +11,17 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 use soup::prelude::*;
 
-use crate::media::Media;
-use crate::motors::Motors;
-use crate::moves::{self, Move};
-use crate::protocol::{
+use crate::api::protocol::{
     DaemonStatus, GotoTask, Interpolation, Message, MotorControlMode, RobotBackendStatus, ServerMsg,
 };
-use crate::volume::{self, Device};
-use crate::{channel, config, hub, logs, mdns, sounds, uploads};
+use crate::api::volume::{self, Device};
+use crate::api::{logs, sounds, uploads};
+use crate::control::hub;
+use crate::control::motors::Motors;
+use crate::control::moves::{self, Move};
+use crate::media::Media;
+use crate::media::channel;
+use crate::{config, mdns};
 
 thread_local! {
     // Main loop only: soup objects stay on the thread that made them.
@@ -94,7 +97,7 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
             error: None,
         },
         error: None,
-        version: crate::protocol::API_VERSION.into(),
+        version: crate::api::protocol::API_VERSION.into(),
         // As Python: the wireless robot only, and not a loopback-only network.
         wlan_ip: Some(crate::mdns::local_ip()).filter(|ip| wireless && ip != "127.0.0.1"),
         // Read once: it's the board's serial.
@@ -102,7 +105,7 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
             static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
             ID.get_or_init(crate::mdns::hardware_id).clone()
         },
-        face_target: crate::tracking::face(),
+        face_target: crate::media::tracking::face(),
     }
 }
 
@@ -144,9 +147,9 @@ pub fn state(motors: &Motors) -> Value {
         "motor_mode": motors.mode(),
         "is_recording": motors.recorder.recording(),
         "is_move_running": motors.busy(),
-        "face_target": crate::tracking::face(),
+        "face_target": crate::media::tracking::face(),
         "doa": null,
-        "imu": crate::imu::latest_json(),
+        "imu": crate::control::imu::latest_json(),
     })
 }
 
@@ -368,7 +371,7 @@ fn dispatch(
             });
         }
         Message::GetState => return reply(json!({"state": state(motors)})),
-        Message::GetVersion => return reply(json!({"version": crate::protocol::API_VERSION})),
+        Message::GetVersion => return reply(json!({"version": crate::api::protocol::API_VERSION})),
         // The persisted name, null when none (as Python).
         Message::GetRobotName => {
             return reply(json!({"command": kind, "name": mdns::stored_name()}));
@@ -428,17 +431,17 @@ fn dispatch(
         }
         // Null on IMU-less hardware, or a stale reading.
         Message::GetImu => {
-            return reply(json!({"command": kind, "imu": crate::imu::latest_json()}));
+            return reply(json!({"command": kind, "imu": crate::control::imu::latest_json()}));
         }
         Message::SetHeadTracking { enabled, weight } => {
-            let ok = crate::tracking::set(enabled, weight);
+            let ok = crate::media::tracking::set(enabled, weight);
             // Python's replies: enabled reports whether tracking could start.
             let on = enabled && ok;
             let status = if !enabled || ok { "ok" } else { "unavailable" };
             return reply(json!({"status": status, "command": kind, "enabled": on}));
         }
         Message::GetTrackedFace => {
-            return reply(json!({"command": kind, "face_target": crate::tracking::face()}));
+            return reply(json!({"command": kind, "face_target": crate::media::tracking::face()}));
         }
         // Lines, or a log_stream_error, and no ack (as Python).
         Message::SubscribeLogs => {

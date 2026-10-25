@@ -26,10 +26,10 @@ use std::sync::Mutex;
 use gst::prelude::*;
 use serde_json::{Value, json};
 
-use crate::motors::{make, tap};
+use crate::control::motors::{make, tap};
 
 /// scripts/yunet_gst_model.py's copy of YuNet 2026may for 320x180 frames.
-const MODEL: &[u8] = include_bytes!("../models/yunet_gst_320x180.onnx");
+const MODEL: &[u8] = include_bytes!("../../models/yunet_gst_320x180.onnx");
 /// The tracker's frame size (the camera's second stream, the model's input)
 /// and the daemon's detection rate.
 pub const WIDTH: i32 = 320;
