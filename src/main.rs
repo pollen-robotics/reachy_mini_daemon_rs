@@ -25,6 +25,7 @@ mod rest;
 mod sdk;
 mod sounds;
 mod speaker;
+mod tracking;
 mod turn;
 mod uploads;
 mod volume;
@@ -93,11 +94,14 @@ fn main() {
         &port,
         speaker,
         Box::new(|j| sdk::broadcast_from_thread(sdk::joint_positions(j))),
-        Box::new(|p| sdk::broadcast_from_thread(sdk::head_pose(p))),
+        Box::new(|p| {
+            sdk::broadcast_from_thread(sdk::head_pose(p));
+            tracking::feed_pose(p);
+        }),
     ));
     let main_loop = glib::MainLoop::new(None, false);
     // No camera only costs media: the motors and the API run without it.
-    let media = media::Media::start(a.mock_bus, motors.speaker.output());
+    let media = media::Media::start(a.mock_bus, motors.speaker.output(), motors.mixer());
 
     // handle_default_bus_message: errors end the daemon, warnings are logged,
     // latency changes redistributed.

@@ -59,6 +59,9 @@ pub struct DaemonStatus {
     pub wlan_ip: Option<String>,
     /// The audio board's hashed serial (utils/hardware_id.py).
     pub hardware_id: Option<String>,
+    /// The face head tracking last saw: the SDK's get_tracked_face.
+    #[schema(value_type = Object)]
+    pub face_target: Value,
 }
 
 /// io.protocol.AnyMessage, as the Python SDK uses it.
@@ -94,7 +97,10 @@ pub enum Message {
     SetWobbling,
     SetHeadTracking {
         enabled: bool,
+        #[serde(default = "one")]
+        weight: f64,
     },
+    GetTrackedFace,
     StartRecording,
     StopRecording,
     AppendRecord,
@@ -170,6 +176,10 @@ fn percent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
         return Err(serde::de::Error::custom(format!("volume {v} is over 100")));
     }
     Ok(v)
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 fn yes() -> bool {

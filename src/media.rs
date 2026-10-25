@@ -48,15 +48,18 @@ pub struct Media {
     sender: RefCell<Option<Sender>>,
     mock: bool,
     output: Output,
+    /// The motor pipeline's mixer, which head tracking aims.
+    mix: gst::Element,
 }
 
 impl Media {
     /// Starts the camera; without one the daemon runs with no media.
-    pub fn start(mock: bool, output: Output) -> Rc<Media> {
+    pub fn start(mock: bool, output: Output, mix: gst::Element) -> Rc<Media> {
         let media = Rc::new(Media {
             sender: RefCell::default(),
             mock,
             output,
+            mix,
         });
         if let Err(e) = media.open() {
             eprintln!("media: not started: {e}");
@@ -67,9 +70,9 @@ impl Media {
     /// With WebRTC if it starts, else the camera socket alone: a missing
     /// plugin, mic or busy :8443 must not take the local camera with it.
     fn open(&self) -> Result<(), glib::BoolError> {
-        let sender = Sender::start(self.mock, Some(&self.output)).or_else(|e| {
+        let sender = Sender::start(self.mock, Some(&self.output), &self.mix).or_else(|e| {
             eprintln!("media: no WebRTC ({e}), camera socket only");
-            Sender::start(self.mock, None)
+            Sender::start(self.mock, None, &self.mix)
         })?;
         crate::graph::add("media", &sender.pipeline);
         *self.sender.borrow_mut() = Some(sender);
@@ -295,7 +298,11 @@ fn play_incoming(
 impl Sender {
     /// The robot's camera and mic, or test sources with `mock`; with
     /// `webrtc` they also go to webrtcsink.
-    pub fn start(mock: bool, webrtc: Option<&Output>) -> Result<Sender, glib::BoolError> {
+    pub fn start(
+        mock: bool,
+        webrtc: Option<&Output>,
+        mix: &gst::Element,
+    ) -> Result<Sender, glib::BoolError> {
         let pipeline = gst::Pipeline::with_name("media");
         // One timeline with the other pipelines (ARCHITECTURE.md).
         pipeline.use_clock(Some(&gst::SystemClock::obtain()));
@@ -348,6 +355,7 @@ impl Sender {
         }
         ipc_chain.push(&ipc);
         gst::Element::link_many(ipc_chain)?;
+        Self::add_small_stream(&pipeline, &camera, &tee, mock, mix)?;
         let incoming = Incoming::default();
         if let Some(output) = webrtc {
             Self::add_webrtc(&pipeline, &tee, mock, &incoming, output)?;
@@ -356,15 +364,25 @@ impl Sender {
         let watch = pipeline
             .bus()
             .unwrap()
-            .add_watch_local(|_, msg| {
-                match msg.view() {
-                    gst::MessageView::Error(e) => {
-                        eprintln!("media: {} ({:?})", e.error(), e.debug())
+            .add_watch_local({
+                let pipeline = pipeline.downgrade();
+                move |_, msg| {
+                    match msg.view() {
+                        gst::MessageView::Error(e) => {
+                            eprintln!("media: {} ({:?})", e.error(), e.debug())
+                        }
+                        gst::MessageView::Warning(w) => eprintln!("media: {}", w.error()),
+                        gst::MessageView::Element(e) => {
+                            if let (Some(s), Some(p)) = (e.structure(), pipeline.upgrade())
+                                && s.name() == "reachyfacetrack-face"
+                            {
+                                crate::tracking::on_face(s, p.base_time().unwrap_or_default());
+                            }
+                        }
+                        _ => (),
                     }
-                    gst::MessageView::Warning(w) => eprintln!("media: {}", w.error()),
-                    _ => (),
+                    glib::ControlFlow::Continue
                 }
-                glib::ControlFlow::Continue
             })
             .expect("bus watch");
         if pipeline.set_state(gst::State::Playing).is_err() {
@@ -382,6 +400,58 @@ impl Sender {
 }
 
 impl Sender {
+    /// The ISP's second output, 320x180 YUY2, for head tracking: the camera
+    /// scales it in hardware, unused it costs nothing measurable. Into the
+    /// tracking branch (closed until tracking starts), or nowhere without
+    /// onnxinference. On the mock, the test picture scaled down. Without a
+    /// second stream only tracking is lost.
+    fn add_small_stream(
+        pipeline: &gst::Pipeline,
+        camera: &gst::Element,
+        tee: &gst::Element,
+        mock: bool,
+        mix: &gst::Element,
+    ) -> Result<(), glib::BoolError> {
+        let src = if mock {
+            let q = make("queue", "small_mock_queue");
+            let scale = make("videoscale", "small_scale");
+            pipeline.add_many([&q, &scale])?;
+            gst::Element::link_many([tee, &q, &scale])?;
+            scale.static_pad("src").unwrap()
+        } else if let Some(pad) = camera.request_pad_simple("src_%u") {
+            pad
+        } else {
+            eprintln!("tracking: unavailable (no second camera stream)");
+            return Ok(());
+        };
+        let mut size = gst::Caps::builder("video/x-raw")
+            .field("width", crate::tracking::WIDTH)
+            .field("height", crate::tracking::HEIGHT);
+        if !mock {
+            size = size.field("format", "YUY2");
+        }
+        let small_caps = filter("small_caps", size.build());
+        // libcamerasrc pushes all its pads from one thread: each needs a queue.
+        let queue = make("queue", "small_queue");
+        queue.set_property_from_str("leaky", "downstream");
+        queue.set_property("max-size-buffers", 1u32);
+        let sink = crate::tracking::build(mock, mix).map_or_else(
+            |e| {
+                eprintln!("tracking: unavailable ({e})");
+                let s = make("fakesink", "small_sink");
+                s.set_property("sync", false);
+                s.set_property("async", false);
+                s
+            },
+            |bin| bin.upcast(),
+        );
+        pipeline.add_many([&small_caps, &queue, &sink])?;
+        gst::Element::link_many([&small_caps, &queue, &sink])?;
+        src.link(&small_caps.static_pad("sink").unwrap())
+            .map_err(|e| glib::bool_error!("{e:?}"))?;
+        Ok(())
+    }
+
     /// The WebRTC branch: the camera tee's second branch and the mic, into
     /// webrtcsink. Errs when an element is missing (no plugin, no mic).
     fn add_webrtc(
@@ -434,6 +504,7 @@ impl Drop for Sender {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
         crate::channel::forget_all();
+        crate::tracking::forget();
         for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
             let _ = pipeline.set_state(gst::State::Null);
         }

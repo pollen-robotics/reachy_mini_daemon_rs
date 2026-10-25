@@ -335,6 +335,11 @@ impl Motors {
         self.sink.set_property_from_str("mode", mode);
     }
 
+    /// The mixer, for what feeds it from other threads (the tracker's aim).
+    pub fn mixer(&self) -> gst::Element {
+        self.mix.clone()
+    }
+
     /// The motor control mode in effect, as io.protocol.MotorControlMode.
     pub fn mode(&self) -> MotorControlMode {
         match self.sink.property_value("mode").serialize().as_deref() {

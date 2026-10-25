@@ -102,6 +102,7 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
             static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
             ID.get_or_init(crate::mdns::hardware_id).clone()
         },
+        face_target: crate::tracking::face(),
     }
 }
 
@@ -131,7 +132,7 @@ fn ok(command: &str) -> Value {
 }
 
 /// StateSnapshot: get_state's `state` and the pose channel's frames. No
-/// face tracking or DoA yet.
+/// DoA yet.
 pub fn state(motors: &Motors) -> Value {
     let (joints, pose) = motors.measured();
     let read = !joints.is_empty() && !pose.is_empty();
@@ -143,7 +144,7 @@ pub fn state(motors: &Motors) -> Value {
         "motor_mode": motors.mode(),
         "is_recording": motors.recorder.recording(),
         "is_move_running": motors.busy(),
-        "face_target": {"detected": false, "x": null, "y": null, "roll": null, "ts": null},
+        "face_target": crate::tracking::face(),
         "doa": null,
         "imu": crate::imu::latest_json(),
     })
@@ -429,10 +430,15 @@ fn dispatch(
         Message::GetImu => {
             return reply(json!({"command": kind, "imu": crate::imu::latest_json()}));
         }
-        // No tracking pipeline yet: Python's answer when it can't start.
-        Message::SetHeadTracking { enabled } => {
-            let status = if enabled { "unavailable" } else { "ok" };
-            return reply(json!({"status": status, "command": kind, "enabled": false}));
+        Message::SetHeadTracking { enabled, weight } => {
+            let ok = crate::tracking::set(enabled, weight);
+            // Python's replies: enabled reports whether tracking could start.
+            let on = enabled && ok;
+            let status = if !enabled || ok { "ok" } else { "unavailable" };
+            return reply(json!({"status": status, "command": kind, "enabled": on}));
+        }
+        Message::GetTrackedFace => {
+            return reply(json!({"command": kind, "face_target": crate::tracking::face()}));
         }
         // Lines, or a log_stream_error, and no ack (as Python).
         Message::SubscribeLogs => {

@@ -115,9 +115,9 @@ MOTOR (long-lived)
        [sub-bin: reachygoto | filesrc ! reachymoveparse ! reachyinterp, then clocksync sync-to-first=true]
   BMI088 IMU: 20 ms glib timer on /dev/i2c-4, Madgwick, feeds state only (wireless)
 
-TRACKING (set_head_tracking)
-  unixfdsrc (camera IPC socket) ! videorate ! v4l2convert ! onnxinference ! yunettensordec
-    ! reachyfacetrack ! appsink → mix.tracking-aim
+TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
+  libcamerasrc src_0 (ISP, 320x180 YUY2) ! queue ! valve ! videorate 10 fps ! v4l2convert ! RGB
+    ! onnxinference ! yunettensordec ! reachyfacetrack ! appsink → mix.tracking-aim
   appsrc ◀── pose-bridge → reachyfacetrack.pose
 ```
 
@@ -644,6 +644,44 @@ the snapshot's `imu` in `tests/compat/datachannel.py`) passes against both
 daemons (50.3 Hz here, 49.7 for Python; pitch/roll terms equal, yaw drifts
 in both: no magnetometer); idle CPU 18.5% of a core (16.0% without the
 IMU, 17.4% with the first, main-loop version).
+
+Head tracking (`src/tracking.rs`, 2026-10-24, reworked 2026-10-25): the
+tracker reads the camera's second ISP output (libcamerasrc `src_0`, 320x180
+YUY2: the ISP scales, no copy of the 720p frame), built with the media
+pipeline behind a `valve`. Closed, the valve drops frames before any work:
+the second stream and the closed branch cost no CPU on the robot (17.5% of a
+core either way), only 24 MB of RSS for the loaded ONNX session. Opening it
+flushes the branch, so reachyfacetrack starts over each session, and re-sends
+the camera's sticky events (a flush clears the segment); videorate needs
+`skip-to-first`, else after a flush it paces from 0 and passes every frame
+until it catches up with the camera's clock (the second opening cost 103% of
+a core). The branch: `queue ! valve ! videorate 10 fps ! v4l2convert (the
+ISP) ! RGB 320x180 ! leaky queue ! onnxinference ! yunettensordec !
+reachyfacetrack ! appsink`, the appsink setting reachymix's
+`tracking-aim`, an `appsrc` feeding reachyfacetrack the measured pose from the
+motor pipeline's pose tap (stamped on arrival: within a few ms of the read).
+reachyfacetrack pushes nothing before a first face and posts what it sees per
+frame: `face_target` in daemon_status (what the SDK's get_tracked_face
+reads), get_tracked_face and the state snapshot. Weight 0 pauses (valve
+closed), as Python's. The model is YuNet 2026may with a fixed 320x180 input
+and constant padding (reachy_mini_gst's yunet_gst_model.py), embedded in the
+binary and written to the runtime dir. Inference on the Wireless: Debian's
+onnxinference crashes with its own ONNX Runtime, so the daemon runs with
+reachy_mini_gst's ORT shim (`LD_LIBRARY_PATH`), an ONNX Runtime built with
+XNNPACK (`ORT_SHIM_TARGET`, robot/ort-xnnpack), `ORT_SHIM_XNNPACK=1`
+`ORT_SHIM_THREADS=1` and its own `GST_REGISTRY` (the default one has the
+plugin blacklisted): identical detections to pip's CPU provider, and one
+thread costs less CPU than two at 10 fps (measured in
+robot/ort-xnnpack/README.md). Without onnxinference the branch isn't built
+(the second stream goes to a fakesink) and set_head_tracking answers
+`unavailable`. On the robot, tracking on costs 53 to 56% of a core for the
+whole daemon, the same on every opening, back to 17.5% when closed;
+`tests/compat/tracking.py` (the SDK's start/stop_head_tracking,
+get_tracked_face) sees the face in 9 of 10 status samples, the head turning
+19 deg toward it, and keeps detecting over repeated openings.
+daemon_status also gained `hardware_id`. Shortcut: the env
+is set by hand for now; the systemd unit carries it in phase 4, the OS image
+(an ARMv8.0 ONNX Runtime with XNNPACK) replaces the shim later.
 
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
