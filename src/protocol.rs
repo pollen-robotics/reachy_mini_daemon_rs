@@ -57,6 +57,8 @@ pub struct DaemonStatus {
     pub version: String,
     /// The robot's LAN address: where remote SDKs find the WebRTC signalling.
     pub wlan_ip: Option<String>,
+    /// The audio board's hashed serial (utils/hardware_id.py).
+    pub hardware_id: Option<String>,
 }
 
 /// io.protocol.AnyMessage, as the Python SDK uses it.

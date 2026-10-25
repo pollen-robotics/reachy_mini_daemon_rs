@@ -97,6 +97,11 @@ pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
         version: crate::protocol::API_VERSION.into(),
         // As Python: the wireless robot only, and not a loopback-only network.
         wlan_ip: Some(crate::mdns::local_ip()).filter(|ip| wireless && ip != "127.0.0.1"),
+        // Read once: it's the board's serial.
+        hardware_id: {
+            static ID: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+            ID.get_or_init(crate::mdns::hardware_id).clone()
+        },
     }
 }
 
