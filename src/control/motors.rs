@@ -335,6 +335,13 @@ impl Motors {
         self.sink.set_property_from_str("mode", mode);
     }
 
+    /// set_automatic_body_yaw: off, the body stays at the target's yaw.
+    pub fn set_automatic_body_yaw(&self, enabled: bool) {
+        if let Some(ik) = self.pipeline.by_name("ik") {
+            ik.set_property("automatic-body-yaw", enabled);
+        }
+    }
+
     /// The mixer, for what feeds it from other threads (the tracker's aim).
     pub fn mixer(&self) -> gst::Element {
         self.mix.clone()

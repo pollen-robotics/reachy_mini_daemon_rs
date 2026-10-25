@@ -252,8 +252,7 @@ fn dispatch(
         Message::SetAntennas { antennas } => motors.set_target(None, None, Some(antennas)),
         Message::SetTorque { on, ids } => motors.set_torque(on, ids),
         Message::SetSpeechOffsets { offsets } => motors.set_speech_offsets(offsets),
-        // reachyik always places the body yaw; the SDK asks for it on connect.
-        Message::SetAutomaticBodyYaw { enabled: true } => (),
+        Message::SetAutomaticBodyYaw { enabled } => motors.set_automatic_body_yaw(enabled),
         Message::StartRecording => {
             motors.recorder.start();
             return reply(json!({"status": "ok", "command": kind, "is_recording": true}));
