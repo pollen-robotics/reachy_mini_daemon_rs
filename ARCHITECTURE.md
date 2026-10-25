@@ -613,8 +613,8 @@ media pipeline's base time; dropped on `consumer-removed` and with the
 media pipeline. `/api/media/clear_incoming_audio` flushes it
 (`reset_time=false`). On the robot the SDK's send chain comes up and the
 daemon plays each client's audio; by ear: pending. Not yet: the head
-wobbler on that audio (phase 3), the data and pose channels, TURN, the
-central relay.
+wobbler on that audio (done in phase 3), the data and pose channels, TURN,
+the central relay.
 
 Sound routes (2026-10-21, `src/api/sounds.rs`): `play_sound` resolves `file`
 as routers/media.py does (an upload's name, a path on the robot, an asset
@@ -686,6 +686,34 @@ daemon_status also gained `hardware_id`. Shortcut: the env
 is set by hand for now; the systemd unit carries it in phase 4, the OS image
 (an ARMv8.0 ONNX Runtime with XNNPACK) replaces the shim later.
 
+Automatic body yaw and head wobbling (2026-10-25): set_automatic_body_yaw
+sets `reachyik`'s `automatic-body-yaw` (default on, as the SDK asks on
+connect); off, the body stays at the target's yaw instead of taking what is
+past 65 deg of head yaw, as AnalyticalKinematics without it. set_wobbling
+is done in the pipelines, without Python's GLib timeouts: the speaker chain
+every sound and every client's audio go through (`Output::chain`,
+`src/media/speaker.rs`) tees its uncorrected signal to `audioconvert !
+audioresample ! mono 16 kHz ! reachywobble ! appsink sync=true`.
+`reachywobble` (reachy_mini_gst, SwayRollRT within 1e-6) stamps each 50 ms
+hop with its first sample, and the appsink, in the speaker's pipeline and
+latency, sets the offsets on reachymix's `speech-offsets` when the hop is
+heard, while wobbling is on; EOS ends with a zero. Audio cut short never
+gets there (stop_sound, a move's sound stopped, a client gone, barge-in's
+flush, the media released): `speaker::rest()` zeroes the offsets once that
+pipeline is stopped or flushed, as Python's wobbler reset does (without it
+the command stayed 13 deg off on the robot). goto_sleep turns wobbling off
+first, as _quiesce_aim_sources. The branch is always there: decoding a
+sound at 16 kHz mono costs nothing next to playing it. On the robot
+(`tests/compat/wobble.py`, `body_yaw.py`, both against the two daemons):
+`count.wav` sways the head 15.2 deg and 6.5 mm (Python: 14.2 deg, 6.4 mm),
+nothing with wobbling off; a steady tone stopped halfway leaves the
+commanded head exactly where it was (start/stop_recording), though the
+measured head can rest up to 6 deg off after a sway, on both daemons: the
+platform's play, so the test compares commands; the head at 80 deg leaves the body at 0 without
+automatic body yaw and at 14.8 deg with it (Python: -0.2 and 14.8).
+Shortcut: two sounds at once both set the offsets, the last write wins
+(Python feeds both into one wobbler); fine for one voice at a time.
+
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
@@ -697,8 +725,8 @@ app tour over the Firefox harness, A/B checklist vs the Python daemon.
 
 ### Phase 5: strangle the sidecar
 DoA + audio config (`rusb`), startup-app
-antenna watcher, `reachywobble` audio element (port `SwayRollRT`,
-`scripts/wobble_ref.py`), Rust binary update channel, then apps/HF OAuth last.
+antenna watcher, Rust binary update channel, then apps/HF OAuth last
+(`reachywobble` moved to phase 3).
 Lite and desktop OS after that.
 
 ## Verification

@@ -94,7 +94,9 @@ pub enum Message {
     SetSpeechOffsets {
         offsets: Vec<f64>,
     },
-    SetWobbling,
+    SetWobbling {
+        enabled: bool,
+    },
     SetHeadTracking {
         enabled: bool,
         #[serde(default = "one")]

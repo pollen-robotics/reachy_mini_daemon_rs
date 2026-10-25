@@ -117,6 +117,7 @@ impl Media {
                     src.send_event(gst::event::FlushStop::new(false));
                 }
             }
+            speaker::rest();
         }
     }
 }
@@ -229,6 +230,7 @@ fn on_consumers(
         if let Some((pipeline, pad, probe)) = inc.lock().unwrap().remove(&peer) {
             pad.remove_probe(probe);
             let _ = pipeline.set_state(gst::State::Null);
+            speaker::rest();
         }
         None
     });
@@ -264,7 +266,7 @@ fn play_incoming(
     decode.set_property("use-inband-fec", true);
     decode.set_property("plc", true);
     let mut chain = vec![src.clone(), make("rtpopusdepay", "depay"), decode];
-    chain.extend(output.chain());
+    chain.push(output.chain().upcast());
     if pipeline
         .add_many(&chain)
         .and_then(|_| gst::Element::link_many(&chain))
@@ -516,6 +518,7 @@ impl Drop for Sender {
         for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
             let _ = pipeline.set_state(gst::State::Null);
         }
+        speaker::rest();
         let _ = self.pipeline.set_state(gst::State::Null);
         let _ = std::fs::remove_file(SOCKET);
     }
