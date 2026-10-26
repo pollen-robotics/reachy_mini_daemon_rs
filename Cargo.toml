@@ -19,3 +19,6 @@ serde_json = "1"
 utoipa = "5"
 # The elements, linked in (plugin_register_static); local until it has a release.
 gstreachymini = { package = "reachy-mini-gst", path = "../../reachy_mini_gst" }
+# intersink/intersrc: pipeline to pipeline (the tracker's aim into the
+# mixer), linked in like ours; not in Debian's packages.
+gstrsinter = { package = "gst-plugin-inter", version = "0.15.2" }

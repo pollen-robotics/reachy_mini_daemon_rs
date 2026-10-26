@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! camera src_0 (ISP, 320x180 YUY2) ! queue ! valve ! videorate 10 fps ! v4l2convert ! RGB
-//!   ! queue ! onnxinference (YuNet) ! yunettensordec ! reachyfacetrack ! appsink -> reachymix tracking-aim
+//!   ! queue ! onnxinference (YuNet) ! yunettensordec ! reachyfacetrack ! intersink -> motor pipeline: intersrc ! reachymix.aim
 //! appsrc (measured pose, from the motor pipeline's pose tap) -> reachyfacetrack.pose
 //! ```
 //!
@@ -26,7 +26,7 @@ use std::sync::Mutex;
 use gst::prelude::*;
 use serde_json::{Value, json};
 
-use crate::control::motors::{make, tap};
+use crate::control::motors::make;
 
 /// scripts/yunet_gst_model.py's copy of YuNet 2026may for 320x180 frames.
 const MODEL: &[u8] = include_bytes!("../../models/yunet_gst_320x180.onnx");
@@ -35,6 +35,9 @@ const MODEL: &[u8] = include_bytes!("../../models/yunet_gst_320x180.onnx");
 pub const WIDTH: i32 = 320;
 pub const HEIGHT: i32 = 180;
 const DETECT_FPS: i32 = 10;
+
+/// The intersink/intersrc name the aim crosses pipelines by.
+pub const AIM: &str = "tracking-aim";
 
 /// The pose feed, pushed from the motor pipeline's thread.
 static POSE: Mutex<Option<gst_app::AppSrc>> = Mutex::new(None);
@@ -172,13 +175,10 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
         make("yunettensordec", "faces"),
     ];
     let track = make("reachyfacetrack", "track");
-    let aim_mix = mix.clone();
-    let aim = tap(
-        "aim",
-        Box::new(move |target| {
-            aim_mix.set_property("tracking-aim", gst::Array::new(target.iter().copied()))
-        }),
-    );
+    let aim = make("intersink", "aim");
+    aim.set_property("producer-name", AIM);
+    // Applied on arrival, as the tick samples it.
+    aim.set_property("sync", false);
     let pose = gst_app::AppSrc::builder()
         .name("measured_pose")
         .caps(&gst::Caps::new_empty_simple(gstreachymini::TARGET_CAPS))

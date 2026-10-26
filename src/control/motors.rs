@@ -118,6 +118,9 @@ impl Motors {
         let pose_tee = make("tee", "pose_tee");
         let pose = tap("pose", on_pose);
         let mix = make("reachymix", "mix");
+        // The tracker's aim, from the media pipeline whenever it runs.
+        let aim = make("intersrc", "tracking_aim");
+        aim.set_property("producer-name", crate::media::tracking::AIM);
         let commanded = make("tee", "commanded");
         let ik = make("reachyik", "ik");
         let sink = make("reachyminisink", "motors");
@@ -137,6 +140,7 @@ impl Motors {
                 &pose_tee,
                 &pose,
                 &mix,
+                &aim,
                 &commanded,
                 &ik,
                 &sink,
@@ -145,6 +149,7 @@ impl Motors {
         gst::Element::link_many([&positions, &joints_tee, &joints]).unwrap();
         gst::Element::link_many([&joints_tee, &fk, &pose_tee, &pose]).unwrap();
         pose_tee.link_pads(None, &mix, Some("pose")).unwrap();
+        aim.link_pads(None, &mix, Some("aim")).unwrap();
         gst::Element::link_many([&mix, &commanded, &ik, &sink]).unwrap();
         let recorder = Recorder::new(&pipeline, &commanded);
         Motors {

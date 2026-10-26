@@ -201,6 +201,23 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
             String::new(),
         );
     }
+    // The tracker's aim: intersink to intersrc, a link no pipeline's DOT shows.
+    if let Some(((from, out), (to, into))) = OTHERS
+        .with_borrow(|o| {
+            o.iter()
+                .find(|(name, _)| *name == "media")
+                .map(|(_, p)| p.clone())
+        })
+        .and_then(|media| anchor(&media, "aim", None))
+        .zip(anchor(pipeline, "tracking_aim", None))
+    {
+        edge(
+            &from,
+            &to,
+            "tracking aim, 50 Hz\\nintersink → intersrc (tracking-aim)",
+            format!(", ltail={out}, lhead={into}, style=dashed"),
+        );
+    }
     nodes.push_str(
         "  snd_dmix [label=\"ALSA dmix: reachymini_audio_sink\\nmixes every sound and other processes\", fillcolor=\"#e0f0e0\"];\n",
     );

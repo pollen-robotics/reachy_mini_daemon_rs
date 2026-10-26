@@ -71,6 +71,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anyhow"
+version = "1.0.104"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
+
+[[package]]
 name = "approx"
 version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -462,6 +468,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gst-plugin-inter"
+version = "0.15.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54fc01cdd32edc34faf182c277b3dbe2367e83645006c6265c0447e96017407a"
+dependencies = [
+ "anyhow",
+ "gst-plugin-version-helper",
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-utils",
+]
+
+[[package]]
 name = "gst-plugin-version-helper"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -609,6 +628,18 @@ dependencies = [
  "gobject-sys",
  "libc",
  "system-deps 9.0.0",
+]
+
+[[package]]
+name = "gstreamer-utils"
+version = "0.25.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9da75609664121b83600ff88ce655005182d2b5613a79d88a8cd4957d8e67b0c"
+dependencies = [
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-video",
+ "thiserror",
 ]
 
 [[package]]
@@ -1064,6 +1095,7 @@ name = "reachy-mini-daemon"
 version = "0.1.0"
 dependencies = [
  "glib",
+ "gst-plugin-inter",
  "gstreamer",
  "gstreamer-app",
  "gstreamer-webrtc",

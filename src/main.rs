@@ -71,6 +71,7 @@ fn main() {
     });
     gst::init().expect("GStreamer init");
     gstreachymini::plugin_register_static().expect("reachymini elements");
+    gstrsinter::plugin_register_static().expect("intersink/intersrc");
 
     let mock = a.mock_bus.then(gstreachymini::mockbus::Bus::start);
     let port = mock

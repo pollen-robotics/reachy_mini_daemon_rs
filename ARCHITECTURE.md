@@ -117,7 +117,7 @@ MOTOR (long-lived)
 
 TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   libcamerasrc src_0 (ISP, 320x180 YUY2) ! queue ! valve ! videorate 10 fps ! v4l2convert ! RGB
-    ! onnxinference ! yunettensordec ! reachyfacetrack ! appsink → mix.tracking-aim
+    ! onnxinference ! yunettensordec ! reachyfacetrack ! intersink → MOTOR: intersrc ! mix.aim
   appsrc ◀── pose-bridge → reachyfacetrack.pose
 ```
 
@@ -660,8 +660,8 @@ the camera's sticky events (a flush clears the segment); videorate needs
 until it catches up with the camera's clock (the second opening cost 103% of
 a core). The branch: `queue ! valve ! videorate 10 fps ! v4l2convert (the
 ISP) ! RGB 320x180 ! leaky queue ! onnxinference ! yunettensordec !
-reachyfacetrack ! appsink`, the appsink setting reachymix's
-`tracking-aim`, an `appsrc` feeding reachyfacetrack the measured pose from the
+reachyfacetrack ! intersink`, the aim crossing into the motor pipeline by
+an `intersrc` linked to reachymix's `aim` pad (see below), an `appsrc` feeding reachyfacetrack the measured pose from the
 motor pipeline's pose tap (stamped on arrival: within a few ms of the read).
 reachyfacetrack pushes nothing before a first face and posts what it sees per
 frame: `face_target` in daemon_status (what the SDK's get_tracked_face
@@ -713,6 +713,26 @@ platform's play, so the test compares commands; the head at 80 deg leaves the bo
 automatic body yaw and at 14.8 deg with it (Python: -0.2 and 14.8).
 Shortcut: two sounds at once both set the offsets, the last write wins
 (Python feeds both into one wobbler); fine for one voice at a time.
+
+Pipeline to pipeline (2026-10-26): the tracker's aim used to end in an
+appsink setting reachymix's `tracking-aim`, a link the graph didn't show.
+It now crosses with gst-plugins-rs' `intersink`/`intersrc` (crates.io
+`gst-plugin-inter` 0.15.2, on our gstreamer-rs 0.25, linked in like
+reachy_mini_gst: not in Debian's packages): one fixed `intersrc
+producer-name=tracking-aim` in the motor pipeline, linked to reachymix's
+`aim` pad, waits for whichever media pipeline runs, so release/acquire
+relinks nothing. Chosen over `proxysink`/`proxysrc` (Debian) after a bench
+on the robot: both pass buffers without a copy and leave a 50 Hz tick
+unmoved while bridges come and go (max 40.6 vs 42.1 ms on a 40.4 ms mean),
+but proxysink doesn't sync and `clocksync` ignores latency (it delivered
+70 ms earlier than a synced sink, i.e. before a sound is heard), while
+`intersink sync=true` behaves as today's appsink. Cost on the CM4, 1000
+buffers/s: proxy +43 us, inter +65 us a buffer, nothing at our rates; the
+daemon A/B (appsink vs intersrc, twice): idle 17.7-18.0 vs 17.8-18.8%,
+tracking 56.7-59.0 vs 56.9-57.3% of a core, one more thread, +0.5 MB.
+Tracking still sees the face 9/10 and turns the head 19.6 deg. Limit for
+the wobbler, next: one producer per name, so overlapping sounds each need
+an intersrc of their own.
 
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
