@@ -116,10 +116,11 @@ fn gate() -> (gst::Element, gst::Element) {
     (valve, rate)
 }
 
-/// Opens the valve on a fresh start: no face, no aim from the last session.
+/// Starts the branch over: reachyfacetrack forgets its face and aim, and
+/// pushes nothing until it sees one (its 50 Hz tick runs without frames).
 /// Flushed from the branch's head; a flush clears the segment, so the head
 /// sends the camera's sticky events (stream-start, caps, segment) again.
-fn open(valve: &gst::Element) {
+fn reset(valve: &gst::Element) {
     let head = valve.static_pad("src").unwrap();
     head.push_event(gst::event::FlushStart::new());
     head.push_event(gst::event::FlushStop::new(false));
@@ -130,6 +131,11 @@ fn open(valve: &gst::Element) {
             head.push_event(e.clone());
             std::ops::ControlFlow::Continue(gst::EventForeachAction::Keep)
         });
+}
+
+/// Opens the valve on a fresh start: no face, no aim from the last session.
+fn open(valve: &gst::Element) {
+    reset(valve);
     valve.set_property("drop", false);
 }
 
@@ -220,17 +226,23 @@ pub fn set(enabled: bool, weight: f64) -> bool {
         close(&b);
         return true;
     }
-    b.mix.set_property("tracking-weight", weight);
     if !ACTIVE.get() {
         open(&b.valve);
+        // reachyfacetrack ticks on while closed, so the mixer still holds
+        // its last aim: cleared after the flush, which stops those ticks.
+        b.mix
+            .set_property("tracking-aim", gst::Array::new(std::iter::empty::<f64>()));
         ACTIVE.set(true);
         eprintln!("tracking: on, weight {weight}");
     }
+    b.mix.set_property("tracking-weight", weight);
     true
 }
 
 fn close(b: &Branch) {
     b.valve.set_property("drop", true);
+    // Else reachyfacetrack aims on at 50 Hz, into the mixer, for nothing.
+    reset(&b.valve);
     b.mix.set_property("tracking-weight", 0.0);
     b.mix
         .set_property("tracking-aim", gst::Array::new(std::iter::empty::<f64>()));
