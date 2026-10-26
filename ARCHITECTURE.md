@@ -711,8 +711,8 @@ commanded head exactly where it was (start/stop_recording), though the
 measured head can rest up to 6 deg off after a sway, on both daemons: the
 platform's play, so the test compares commands; the head at 80 deg leaves the body at 0 without
 automatic body yaw and at 14.8 deg with it (Python: -0.2 and 14.8).
-Shortcut: two sounds at once both set the offsets, the last write wins
-(Python feeds both into one wobbler); fine for one voice at a time.
+Superseded the next day by the wobbler's own bridge (below): no more
+appsink, `speaker::rest()` or last write wins.
 
 Pipeline to pipeline (2026-10-26): the tracker's aim used to end in an
 appsink setting reachymix's `tracking-aim`, a link the graph didn't show.
@@ -730,9 +730,37 @@ but proxysink doesn't sync and `clocksync` ignores latency (it delivered
 buffers/s: proxy +43 us, inter +65 us a buffer, nothing at our rates; the
 daemon A/B (appsink vs intersrc, twice): idle 17.7-18.0 vs 17.8-18.8%,
 tracking 56.7-59.0 vs 56.9-57.3% of a core, one more thread, +0.5 MB.
-Tracking still sees the face 9/10 and turns the head 19.6 deg. Limit for
-the wobbler, next: one producer per name, so overlapping sounds each need
-an intersrc of their own.
+Tracking still sees the face 9/10 and turns the head 19.6 deg.
+
+The wobbler crosses the same way, one bridge per source since inter takes
+one producer per name: each sound and each client's audio ends in
+`intersink sync=true producer-name=wobble-<n>` (handed over when heard),
+and a `speaker::Sway` guard adds its own `intersrc` to the motor pipeline,
+linked to a reachymix `offsets_%u` request pad. The mixer sums the pads'
+latest offsets onto set_speech_offsets' while its `wobble` property is on
+(set_wobbling; goto_sleep turns it off): two sounds, or a sound and a
+client, now add up instead of overwriting each other. Dropping the guard
+releases the pad and its offsets, so however a sound ends (EOS, stop, an
+error) it leaves nothing behind; a client's goes when it leaves or the
+media is released. Barge-in drops and relinks the client's guard after its
+flush. A first try had reachywobble push a zero right after the flush:
+barge-in flushes from the main loop, so the zero was pushed there and
+blocked it in the intersink's preroll, the whole daemon hung (gdb on the
+robot); data never goes out of the thread that flushes. On the robot:
+`tests/compat/wobble.py` (a tone stopped halfway) and `wobble_client.py`
+(stops sending, barge-in, disconnect) sway 13.3 to 13.5 deg and leave the
+command exactly where it was; the speaker test fails without the guard's
+teardown. Each sound now also dumps the diagram, with its bridge drawn. A
+guard is dropped before its source's pipeline stops: inter forgets a
+producer's name only when it leaves with no consumer, else one empty entry
+per sound stays in its registry.
+
+reachyfacetrack ticks on at 50 Hz while the valve is closed (it recenters
+2 s after the face is lost), so the mixer keeps getting aims with tracking
+off. Clearing the aim on close didn't hold: turned on again with nobody in
+view, the head jumped 20 deg to the last session's aim
+(`tests/compat/tracking_reopen.py`). set_head_tracking now clears it after
+the flush that resets the tracker, then sets the weight.
 
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +

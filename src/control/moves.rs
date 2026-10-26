@@ -354,8 +354,7 @@ pub fn wake_up() -> Move<'static> {
 /// goto_sleep: down, then the torque off.
 pub fn goto_sleep(motors: &Motors) -> Move<'static> {
     // _quiesce_aim_sources: offsets would push the head off the sleep pose.
-    crate::media::speaker::set_wobbling(None);
-    motors.set_speech_offsets(vec![0.0; 6]);
+    motors.set_wobbling(false);
     Move::Recorded {
         json: glib::Bytes::from_static(GOTO_SLEEP),
         // Backend.goto_sleep plays the asset as the head starts down.

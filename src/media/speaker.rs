@@ -7,7 +7,8 @@
 //! ```text
 //! giostreamsrc ! decodebin ! audioconvert ! F32 ! tee ! queue ! equalizer-10bands
 //!   ! audiodynamic ! audioconvert ! audioresample ! alsasink
-//! tee ! queue ! audioconvert ! audioresample ! mono 16 kHz ! reachywobble ! appsink sync
+//! tee ! queue ! audioconvert ! audioresample ! mono 16 kHz ! reachywobble
+//!   ! intersink sync=true -> motor pipeline: intersrc ! reachymix.offsets_%u
 //! ```
 //!
 //! A sound pipeline runs on the system clock, as the motor pipeline does,
@@ -17,13 +18,16 @@
 //! ARCHITECTURE.md keeps the previous design, one always-on mixer pipeline.
 //!
 //! Every sound and the clients' audio also sway the head while wobbling is
-//! on (set_wobbling): reachywobble turns the uncorrected signal into speech
-//! offsets, and the appsink, in sync with the speaker, sets each on the
-//! mixer when its 50 ms are heard.
+//! on (reachymix `wobble`): reachywobble turns the uncorrected signal into
+//! speech offsets, and the intersink, in sync with the speaker, hands each
+//! to the motor pipeline when its 50 ms are heard. There an intersrc of its
+//! own feeds a mixer request pad, which sums them; a [`Sway`] guard keeps
+//! that link, and dropping it takes the source's offsets away, however the
+//! audio ended.
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use gst::prelude::*;
 
@@ -34,61 +38,66 @@ const DEFAULT_EQ: [f64; 10] = [
     0.0, -13.21, -5.55, -4.28, -4.32, 5.80, 4.65, 4.90, 3.41, 0.0,
 ];
 
-/// The mixer the speaker's audio sways while wobbling is on.
-static WOBBLE: Mutex<Option<gst::Element>> = Mutex::new(None);
-
-/// set_wobbling: on, the mixer to sway; off, the offsets back to zero.
-pub fn set_wobbling(mix: Option<gst::Element>) {
-    rest();
-    *WOBBLE.lock().unwrap() = mix;
+thread_local! {
+    /// The motor pipeline and its mixer, which every sway feeds. Main loop.
+    static MIXER: RefCell<Option<(gst::Pipeline, gst::Element)>> = const { RefCell::new(None) };
 }
 
-/// Audio cut short (stopped, flushed, its client gone) never reaches EOS
-/// and its zero: the head comes back here. After the pipeline is stopped
-/// or flushed, so no offset still in flight lands after it.
-pub fn rest() {
-    if let Some(mix) = &*WOBBLE.lock().unwrap() {
-        mix.set_property("speech-offsets", gst::Array::new([0.0f64; 6]));
+/// Where sways go: the motor pipeline's mixer. Main loop, at startup.
+pub fn attach(pipeline: &gst::Pipeline, mix: &gst::Element) {
+    MIXER.set(Some((pipeline.clone(), mix.clone())));
+}
+
+/// A unique intersink/intersrc name for a new source of sway.
+pub fn sway_name() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    format!("wobble-{}", NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// One source's sway in the mixer: an intersrc for its intersink, on a
+/// request pad of its own. Dropped, the pad and its offsets go. Main loop.
+/// Drop it before stopping its source's pipeline: inter forgets a name
+/// only when its producer leaves with no consumer left, else an empty entry
+/// stays in its registry for good, one per sound.
+pub struct Sway {
+    src: gst::Element,
+    pad: gst::Pad,
+    mix: gst::Element,
+    pipeline: gst::Pipeline,
+}
+
+impl Sway {
+    pub fn link(name: &str) -> Option<Sway> {
+        let (pipeline, mix) = MIXER.with_borrow(Clone::clone)?;
+        let src = gst::ElementFactory::make("intersrc")
+            .name(format!("sway_{name}"))
+            .property("producer-name", name)
+            .build()
+            .ok()?;
+        let pad = mix.request_pad_simple("offsets_%u")?;
+        pipeline.add(&src).ok()?;
+        let sway = Sway {
+            src,
+            pad,
+            mix,
+            pipeline,
+        };
+        sway.src.static_pad("src")?.link(&sway.pad).ok()?;
+        sway.src.sync_state_with_parent().ok()?;
+        Some(sway)
     }
 }
 
-/// The wobble branch's end: speech offsets, set on the mixer when heard.
-fn wobble_sink() -> gst::Element {
-    gst_app::AppSink::builder()
-        .name("wobble")
-        .caps(&gst::Caps::new_empty_simple(
-            gstreachymini::SPEECH_OFFSETS_CAPS,
-        ))
-        .sync(true)
-        .max_buffers(1)
-        .drop(true)
-        .callbacks(
-            gst_app::AppSinkCallbacks::builder()
-                .new_sample(|s| {
-                    let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;
-                    if let Some(mix) = &*WOBBLE.lock().unwrap() {
-                        let map = sample
-                            .buffer()
-                            .ok_or(gst::FlowError::Error)?
-                            .map_readable()
-                            .map_err(|_| gst::FlowError::Error)?;
-                        let offsets = map
-                            .as_chunks::<8>()
-                            .0
-                            .iter()
-                            .map(|c| f64::from_le_bytes(*c));
-                        mix.set_property("speech-offsets", gst::Array::new(offsets));
-                    }
-                    Ok(gst::FlowSuccess::Ok)
-                })
-                .build(),
-        )
-        .build()
-        .upcast()
+impl Drop for Sway {
+    fn drop(&mut self) {
+        let _ = self.src.set_state(gst::State::Null);
+        let _ = self.pipeline.remove(&self.src);
+        self.mix.release_request_pad(&self.pad);
+    }
 }
 
 /// The sounds playing, kept alive (with their bus watch) until they end.
-type Playing = Rc<RefCell<Vec<(gst::Pipeline, gst::bus::BusWatchGuard)>>>;
+type Playing = Rc<RefCell<Vec<(gst::Pipeline, gst::bus::BusWatchGuard, Option<Sway>)>>>;
 
 /// The speaker's output chain: Python's speaker correction into the
 /// device. Plain data, so other threads build it too (client audio).
@@ -101,9 +110,10 @@ pub struct Output {
 
 impl Output {
     /// `audioconvert ! F32 ! tee`, then `equalizer-10bands ! audiodynamic !
-    /// audioconvert ! audioresample ! alsasink` and the wobble branch, in a
-    /// bin with a `sink` pad, to add and link after a source.
-    pub fn chain(&self) -> gst::Bin {
+    /// audioconvert ! audioresample ! alsasink` and the wobble branch into
+    /// intersink `sway` (a [`Sway`] of that name takes it), in a bin with a
+    /// `sink` pad, to add and link after a source.
+    pub fn chain(&self, sway: &str) -> gst::Bin {
         let f32 = make("capsfilter", "f32");
         f32.set_property(
             "caps",
@@ -156,7 +166,13 @@ impl Output {
             make("audioresample", "wobble_resample"),
             mono,
             make("reachywobble", "wobbler"),
-            wobble_sink(),
+            {
+                let sink = make("intersink", "wobble");
+                sink.set_property("producer-name", sway);
+                // Handed over when heard: the speaker's latency included.
+                sink.set_property("sync", true);
+                sink
+            },
         ];
         let head = [make("audioconvert", "convert"), f32, tee.clone()];
         let bin = gst::Bin::with_name("speaker_out");
@@ -219,7 +235,8 @@ impl Speaker {
         let src = make("giostreamsrc", "src");
         src.set_property("stream", soup::gio::MemoryInputStream::from_bytes(&sound));
         let decode = make("decodebin", "decode");
-        let chain = self.output.chain();
+        let sway = sway_name();
+        let chain = self.output.chain(&sway);
         pipeline
             .add_many([&src, &decode, chain.upcast_ref()])
             .unwrap();
@@ -245,10 +262,9 @@ impl Speaker {
                     _ => return glib::ControlFlow::Continue,
                 }
                 if let (Some(pipeline), Some(playing)) = (weak.upgrade(), playing.upgrade()) {
+                    // The sway first, see Sway.
+                    playing.borrow_mut().retain(|(p, _, _)| *p != pipeline);
                     let _ = pipeline.set_state(gst::State::Null);
-                    // A failed sound never sent its zero.
-                    rest();
-                    playing.borrow_mut().retain(|(p, _)| *p != pipeline);
                 }
                 glib::ControlFlow::Break
             })
@@ -258,29 +274,38 @@ impl Speaker {
             let _ = pipeline.set_state(gst::State::Null);
             return pipeline;
         }
-        self.playing.borrow_mut().push((pipeline.clone(), watch));
+        self.playing
+            .borrow_mut()
+            .push((pipeline.clone(), watch, Sway::link(&sway)));
+        // The diagram with this sound and its sway, once its caps are
+        // negotiated (GST_DEBUG_DUMP_DOT_DIR only).
+        if let Some((motor, _)) = MIXER.with_borrow(Clone::clone) {
+            let sounds = self.sounds();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                crate::graph::dump(&motor, &sounds());
+            });
+        }
         pipeline
     }
 
     /// The sounds playing, readable later (for the diagram).
     pub fn sounds(&self) -> impl Fn() -> Vec<gst::Pipeline> + 'static {
         let playing = self.playing.clone();
-        move || playing.borrow().iter().map(|(p, _)| p.clone()).collect()
+        move || playing.borrow().iter().map(|(p, _, _)| p.clone()).collect()
     }
 
     /// Stops every sound (at exit: gst::deinit waits on running pipelines).
     pub fn stop(&self) {
-        for (pipeline, _) in self.playing.take() {
+        for (pipeline, _, sway) in self.playing.take() {
+            drop(sway);
             let _ = pipeline.set_state(gst::State::Null);
         }
-        rest();
     }
 
     /// Stops one sound, if still playing.
     pub fn stop_one(&self, pipeline: &gst::Pipeline) {
+        self.playing.borrow_mut().retain(|(p, _, _)| p != pipeline);
         let _ = pipeline.set_state(gst::State::Null);
-        rest();
-        self.playing.borrow_mut().retain(|(p, _)| p != pipeline);
     }
 
     /// Sounds still playing.
@@ -411,6 +436,7 @@ mod tests {
     fn sounds_play_at_their_time_and_go() {
         gst::init().unwrap();
         gstreachymini::plugin_register_static().unwrap();
+        gstrsinter::plugin_register_static().unwrap();
         // SPEAKER_DEVICE=reachymini_audio_sink: the real speaker, on a robot.
         let device = std::env::var("SPEAKER_DEVICE")
             .ok()
@@ -435,47 +461,70 @@ mod tests {
         );
         assert!(error.abs() < 20.0, "no lead: heard {error:+.1} ms off");
 
-        // Wobbling on: the tone sways the mixer's offsets, back to zero at
-        // its end.
+        // Wobbling on: the tone sways the head the mixer commands, back to
+        // where it was at its end; stopped halfway (no EOS, no zero from the
+        // wobbler) too, its pad gone with the sound.
         drain(&speaker);
+        let motor = gst::Pipeline::new();
+        motor.use_clock(Some(&gst::SystemClock::obtain()));
         let mix = gst::ElementFactory::make("reachymix").build().unwrap();
-        let seen = Arc::new(Mutex::new(Vec::<Vec<f64>>::new()));
-        let keep = seen.clone();
-        mix.connect_notify(Some("speech-offsets"), move |mix, _| {
-            let v = mix.property::<gst::Array>("speech-offsets");
-            keep.lock()
-                .unwrap()
-                .push(v.iter().map(|x| x.get::<f64>().unwrap()).collect());
-        });
-        super::set_wobbling(Some(mix));
+        let out = gst::ElementFactory::make("fakesink").build().unwrap();
+        motor.add_many([&mix, &out]).unwrap();
+        mix.link(&out).unwrap();
+        let heads = Arc::new(Mutex::new(Vec::<f64>::new()));
+        let keep = heads.clone();
+        out.static_pad("sink")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                let map = info.buffer().unwrap().map_readable().unwrap();
+                let head = map
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| f64::from_le_bytes(*c));
+                // How far the head is from the identity target.
+                let id = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+                let off = head.zip(id).map(|(h, i)| (h - i).abs()).fold(0.0, f64::max);
+                keep.lock().unwrap().push(off);
+                gst::PadProbeReturn::Ok
+            });
+        // A target to sway around: identity.
+        mix.set_property("body-yaw", 0.0f64);
+        mix.set_property("wobble", true);
+        super::attach(&motor, &mix);
+        motor.set_state(gst::State::Playing).unwrap();
+        let settle = |ms| {
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(ms) {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let swayed = |h: &[f64]| h.iter().copied().fold(0.0, f64::max);
         speaker.play(wav(0.0, 0.3), speaker.now());
         drain(&speaker);
-        let swayed = |seen: &[Vec<f64>]| seen.iter().flatten().fold(0.0f64, |m, v| m.max(v.abs()));
+        settle(200);
         {
-            let seen = seen.lock().unwrap();
-            assert!(swayed(&seen) > 0.001, "the tone sways the head");
-            assert_eq!(seen.last().unwrap(), &vec![0.0; 6], "and it comes back");
+            let h = heads.lock().unwrap();
+            assert!(swayed(&h) > 1e-3, "the tone sways the head");
+            assert!(*h.last().unwrap() < 1e-12, "and it comes back");
         }
-
-        // Stopped halfway: no EOS, no zero from the wobbler; it still comes back.
-        seen.lock().unwrap().clear();
+        heads.lock().unwrap().clear();
         let long = speaker.play(wav(0.0, 2.0), speaker.now());
         let start = Instant::now();
-        while swayed(&seen.lock().unwrap()) < 0.001 && start.elapsed() < Duration::from_secs(2) {
+        while swayed(&heads.lock().unwrap()) < 1e-3 && start.elapsed() < Duration::from_secs(2) {
             glib::MainContext::default().iteration(false);
             std::thread::sleep(Duration::from_millis(5));
         }
         speaker.stop_one(&long);
+        settle(200);
         {
-            let seen = seen.lock().unwrap();
-            assert!(swayed(&seen) > 0.001, "the long tone sways the head");
-            assert_eq!(
-                seen.last().unwrap(),
-                &vec![0.0; 6],
-                "stopped, it comes back"
-            );
+            let h = heads.lock().unwrap();
+            assert!(swayed(&h) > 1e-3, "the long tone sways the head");
+            assert!(*h.last().unwrap() < 1e-12, "stopped, it comes back");
         }
-        super::set_wobbling(None);
+        motor.set_state(gst::State::Null).unwrap();
+        assert_eq!(mix.pads().len(), 4, "every sway pad released");
 
         // Played sounds are forgotten; so is one that can't play.
         drain(&speaker);

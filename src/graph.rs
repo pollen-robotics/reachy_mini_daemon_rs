@@ -23,6 +23,24 @@ pub fn add(name: &'static str, pipeline: &gst::Pipeline) {
     });
 }
 
+/// Stops drawing the pipeline under `name` (a client gone).
+pub fn remove(name: &'static str) {
+    OTHERS.with_borrow_mut(|o| o.retain(|(n, _)| *n != name));
+}
+
+/// A sway's hop, if `source` has one: its wobble intersink to its own
+/// intersrc in the motor pipeline. (from, to, clip) for an edge.
+fn sway(source: &gst::Pipeline, motor: &gst::Pipeline) -> Option<(String, String, String)> {
+    let producer: String = source.by_name("wobble")?.property("producer-name");
+    let (from, out) = anchor(source, "wobble", None)?;
+    let (to, into) = anchor(motor, &format!("sway_{producer}"), None)?;
+    Some((
+        from,
+        to,
+        format!(", ltail={out}, lhead={into}, style=dashed"),
+    ))
+}
+
 /// GStreamer's DOT id of an object: canonical name + address
 /// (gstdebugutils.c, debug_dump_make_object_name).
 fn id(o: &impl IsA<gst::Object>) -> String {
@@ -170,6 +188,19 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
             name,
             &format!("{name} pipeline (system clock)"),
         ));
+        if let Some((from, to, clip)) = sway(&other, pipeline) {
+            edge(
+                &from,
+                &to,
+                "speech offsets when heard\\nintersink → intersrc",
+                clip,
+            );
+        }
+        if name == "client_audio"
+            && let Some((n, c)) = anchor(&other, "speaker", None)
+        {
+            edge(&n, "snd_dmix", "", format!(", ltail={c}"));
+        }
         if name == "imu"
             && let Some((n, c)) = anchor(&other, "imu", None)
         {
@@ -238,6 +269,14 @@ pub fn dot(pipeline: &gst::Pipeline, sounds: &[gst::Pipeline]) -> String {
         }
         if let Some((n, c)) = anchor(sound, "speaker", None) {
             edge(&n, "snd_dmix", "", format!(", ltail={c}"));
+        }
+        if let Some((from, to, clip)) = sway(sound, pipeline) {
+            edge(
+                &from,
+                &to,
+                "speech offsets when heard\\nintersink → intersrc",
+                clip,
+            );
         }
     }
     let end = dot.rfind('}').expect("a DOT graph");

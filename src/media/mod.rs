@@ -31,6 +31,12 @@ use crate::control::motors::make;
 use crate::media::speaker::Output;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    /// Each client's sway in the motor pipeline's mixer, by peer: its
+    /// intersink's name and the link. Main loop.
+    static SWAYS: RefCell<HashMap<String, (String, Option<speaker::Sway>)>> = RefCell::default();
+}
 static RELEASED: AtomicBool = AtomicBool::new(false);
 
 /// The camera streams.
@@ -117,7 +123,15 @@ impl Media {
                     src.send_event(gst::event::FlushStop::new(false));
                 }
             }
-            speaker::rest();
+            // Flushed mid-speech, nothing may follow: a new pad drops the old
+            // one's offsets. Pushing a zero from here would block the main
+            // loop in the intersink's preroll.
+            SWAYS.with_borrow_mut(|sways| {
+                for (name, sway) in sways.values_mut() {
+                    sway.take();
+                    *sway = speaker::Sway::link(name);
+                }
+            });
         }
     }
 }
@@ -227,13 +241,30 @@ fn on_consumers(
     webrtc.connect("consumer-removed", false, move |args| {
         let peer: String = args[1].get().ok()?;
         crate::media::channel::removed(&peer);
-        if let Some((pipeline, pad, probe)) = inc.lock().unwrap().remove(&peer) {
-            pad.remove_probe(probe);
-            let _ = pipeline.set_state(gst::State::Null);
-            speaker::rest();
-        }
+        let gone = inc
+            .lock()
+            .unwrap()
+            .remove(&peer)
+            .map(|(pipeline, pad, probe)| {
+                pad.remove_probe(probe);
+                pipeline
+            });
+        glib::MainContext::default().invoke(move || {
+            SWAYS.with_borrow_mut(|s| s.remove(&peer));
+            crate::graph::remove("client_audio");
+            stop_after_sway(gone);
+        });
         None
     });
+}
+
+/// A client's audio pipeline, stopped once its sway is gone: unsubscribed
+/// first, inter forgets the producer's name with it (else an empty entry
+/// stays in its registry for each session). Main loop.
+fn stop_after_sway(pipeline: Option<gst::Pipeline>) {
+    if let Some(pipeline) = pipeline {
+        let _ = pipeline.set_state(gst::State::Null);
+    }
 }
 
 /// media_server._on_consumer_pad_added: a client's audio to the speaker.
@@ -265,8 +296,9 @@ fn play_incoming(
     // frame later); PLC hides what it can't.
     decode.set_property("use-inband-fec", true);
     decode.set_property("plc", true);
+    let sway = speaker::sway_name();
     let mut chain = vec![src.clone(), make("rtpopusdepay", "depay"), decode];
-    chain.push(output.chain().upcast());
+    chain.push(output.chain(&sway).upcast());
     if pipeline
         .add_many(&chain)
         .and_then(|_| gst::Element::link_many(&chain))
@@ -295,10 +327,19 @@ fn play_incoming(
         let old = incoming
             .lock()
             .unwrap()
-            .insert(peer.to_owned(), (pipeline, pad.clone(), probe));
-        if let Some((old, _, _)) = old {
-            let _ = old.set_state(gst::State::Null);
-        }
+            .insert(peer.to_owned(), (pipeline.clone(), pad.clone(), probe))
+            .map(|(old, _, _)| old);
+        let who = peer.to_owned();
+        glib::MainContext::default().invoke(move || {
+            // Released meanwhile: its pipeline is gone, so is the mixer's pad.
+            if RUNNING.load(Ordering::Relaxed) {
+                let link = speaker::Sway::link(&sway);
+                SWAYS.with_borrow_mut(|s| s.insert(who, (sway, link)));
+                // The latest client's, drawn as a sound is.
+                crate::graph::add("client_audio", &pipeline);
+            }
+            stop_after_sway(old);
+        });
     }
 }
 
@@ -515,10 +556,12 @@ impl Drop for Sender {
         RUNNING.store(false, Ordering::Relaxed);
         crate::media::channel::forget_all();
         crate::media::tracking::forget();
+        // Sways first: see stop_after_sway.
+        SWAYS.take();
+        crate::graph::remove("client_audio");
         for (pipeline, _, _) in self.incoming.lock().unwrap().drain().map(|(_, v)| v) {
             let _ = pipeline.set_state(gst::State::Null);
         }
-        speaker::rest();
         let _ = self.pipeline.set_state(gst::State::Null);
         let _ = std::fs::remove_file(SOCKET);
     }

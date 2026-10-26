@@ -254,12 +254,7 @@ fn dispatch(
         Message::SetSpeechOffsets { offsets } => motors.set_speech_offsets(offsets),
         Message::SetAutomaticBodyYaw { enabled } => motors.set_automatic_body_yaw(enabled),
         // Every sound and the clients' audio sway the head (speaker.rs).
-        Message::SetWobbling { enabled } => {
-            crate::media::speaker::set_wobbling(enabled.then(|| motors.mixer()));
-            if !enabled {
-                motors.set_speech_offsets(vec![0.0; 6]);
-            }
-        }
+        Message::SetWobbling { enabled } => motors.set_wobbling(enabled),
         Message::StartRecording => {
             motors.recorder.start();
             return reply(json!({"status": "ok", "command": kind, "is_recording": true}));

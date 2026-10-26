@@ -152,6 +152,7 @@ impl Motors {
         aim.link_pads(None, &mix, Some("aim")).unwrap();
         gst::Element::link_many([&mix, &commanded, &ik, &sink]).unwrap();
         let recorder = Recorder::new(&pipeline, &commanded);
+        crate::media::speaker::attach(&pipeline, &mix);
         Motors {
             pipeline,
             recorder,
@@ -338,6 +339,15 @@ impl Motors {
             self.mix.set_property("pin", true);
         }
         self.sink.set_property_from_str("mode", mode);
+    }
+
+    /// set_wobbling: sounds and clients' audio sway the head; off, the
+    /// offsets back to zero, as Python's.
+    pub fn set_wobbling(&self, enabled: bool) {
+        self.mix.set_property("wobble", enabled);
+        if !enabled {
+            self.set_speech_offsets(vec![0.0; 6]);
+        }
     }
 
     /// set_automatic_body_yaw: off, the body stays at the target's yaw.
