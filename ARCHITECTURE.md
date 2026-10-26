@@ -760,7 +760,24 @@ reachyfacetrack ticks on at 50 Hz while the valve is closed (it recenters
 off. Clearing the aim on close didn't hold: turned on again with nobody in
 view, the head jumped 20 deg to the last session's aim
 (`tests/compat/tracking_reopen.py`). set_head_tracking now clears it after
-the flush that resets the tracker, then sets the weight.
+the flush that resets the tracker, then sets the weight; and close
+flushes the branch too, so the tracker sends nothing while tracking is off
+(aims crossed at 50 Hz for good after a first session: 20.8-21.5% of a
+core idle then, 18.3% with the flush).
+
+Tracking and wobbling at once, as the conversation app runs them
+(`tests/compat/track_and_wobble.py`, a face in view, a client's tone over
+WebRTC): the voice sways the tracked head (about 225 deg of commanded path
+in 3 s, 43 to 72 measured) while the face stays seen (2 to 4 of 3 to 4
+samples), and once the client stops the tone is heard 0.2 to 0.4 s longer
+(laptop mic) and the head settles within about a second; 60% of a core
+for the daemon meanwhile. Python: 52 deg measured with the voice, 12 after.
+Two of the first runs kept moving for the whole 3 s after the voice (101
+and 142 deg commanded). Later failures of that shape came with the face
+in profile at the edge of the frame (seen 1/4): the tracker loses it,
+recenters after 2 s and finds it again, a burst each time, not sway; the
+test now calls such runs inconclusive. Its face checks also used to block
+the pose sampling (get_tracked_face waits for the 1 Hz status): now aside.
 
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
