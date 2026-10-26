@@ -779,6 +779,28 @@ recenters after 2 s and finds it again, a burst each time, not sway; the
 test now calls such runs inconclusive. Its face checks also used to block
 the pose sampling (get_tracked_face waits for the 1 Hz status): now aside.
 
+Python vs Rust on a Wireless (2026-10-26, each daemon fresh, 30 s per
+scenario; CPU in % of one core of 4, the daemon's process tree; memory
+RSS / PSS; the conversation app 1.1.1 listening with the mic muted):
+
+| scenario | Python daemon | Rust daemon |
+|---|---|---|
+| idle, motors off | 34.8%, 187 / 173 MB, 33 threads | 19.0%, 82 / 73 MB, 27 threads |
+| awake, holding | 35.9%, 188 / 175 MB | 21.1%, 85 / 76 MB |
+| head tracking on | 83.0%, 204 / 190 MB | 61.0%, 94 / 85 MB |
+| WebRTC video viewer | 136.4%, 219 / 201 MB, 57 threads | 94.7%, 110 / 99 MB, 52 threads |
+| conversation app listening | 48.8% (app 57.4%) | 29.1% (app 65.0%) |
+| conversation app + tracking | 109.0% (app 63.9%) | 62.2% (app 59.8%) |
+| all processes, app + tracking | 183.8% | 131.9% |
+| startup to state running | 6.5 s (9.9 s first) | 0.5 s (0.7 s first) |
+| install | 447 MB venv, 189 packages | 5.4 MB binary + 27 MB ONNX Runtime |
+
+The app's own cost is the same on both (57 to 65%, 163 to 167 MB); the
+Python daemon also pays for running it (its manager relays the app's
+output), the Rust one starts it by hand until phase 4. Rust reports
+`running` once its pipelines play; the camera may still be opening.
+Scripts: /tmp/rmd_bench/{measure.sh,bench_all.py,startup.sh} on the laptop.
+
 ### Phase 4: remote + sidecar + systemd swap
 Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
