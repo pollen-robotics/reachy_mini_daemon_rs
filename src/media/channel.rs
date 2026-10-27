@@ -105,6 +105,7 @@ pub fn added(peer: &str, webrtcbin: &gst::Element) {
             subscribed: false,
         };
         PEERS.with_borrow_mut(|peers| peers.insert(peer, p));
+        crate::control::idle::client_joined();
     });
 }
 
@@ -118,14 +119,17 @@ pub fn broadcast(message: &str) {
 pub fn removed(peer: &str) {
     let peer = peer.to_owned();
     glib::MainContext::default().invoke(move || {
-        PEERS.with_borrow_mut(|peers| peers.remove(&peer));
+        if PEERS.with_borrow_mut(|peers| peers.remove(&peer)).is_some() {
+            crate::control::idle::client_left();
+        }
         crate::api::logs::unsubscribe(&peer);
     });
 }
 
 /// The media pipeline went down: its consumers with it. Main loop.
 pub fn forget_all() {
-    PEERS.with_borrow_mut(|peers| peers.clear());
+    let gone = PEERS.with_borrow_mut(|peers| peers.drain().count());
+    (0..gone).for_each(|_| crate::control::idle::client_left());
     crate::api::logs::unsubscribe_all();
 }
 

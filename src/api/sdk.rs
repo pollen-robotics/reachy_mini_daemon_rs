@@ -477,6 +477,8 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, media: Rc<Media>, wir
         // The SDK waits for a status after connecting: don't make it wait a second.
         conn.send_text(&daemon_status_json(&motors, wireless));
         CLIENTS.with_borrow_mut(|clients| clients.push(conn.clone()));
+        crate::control::idle::client_joined();
+        conn.connect_closed(|_| crate::control::idle::client_left());
         let (motors, media) = (motors.clone(), media.clone());
         let drop_reply: Reply = Rc::new(|_| ());
         conn.connect_message(move |_, kind, bytes| {

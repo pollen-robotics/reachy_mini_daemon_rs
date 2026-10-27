@@ -23,7 +23,7 @@ use gst::prelude::*;
 use soup::prelude::*;
 
 use api::{guard, logs, protocol, rest, sdk, sounds, volume};
-use control::{hub, imu, motors, moves};
+use control::{hub, idle, imu, motors, moves};
 use media::{channel, speaker, tracking, turn};
 
 static QUIT: AtomicBool = AtomicBool::new(false);
@@ -169,13 +169,22 @@ fn main() {
         signal(2 /* SIGINT */, on_signal);
         signal(15 /* SIGTERM */, on_signal);
     }
+    idle::init(&motors);
     {
-        let main_loop = main_loop.clone();
+        // Daemon.stop's reset_to_sleep: back to sleep, limp, then quit; never
+        // longer than EXIT_SLEEP, a stuck move can't hold the exit.
+        const EXIT_SLEEP: Duration = Duration::from_secs(10);
+        let (main_loop, motors) = (main_loop.clone(), motors.clone());
         glib::timeout_add_local(Duration::from_millis(100), move || {
-            if QUIT.load(Ordering::SeqCst) {
-                main_loop.quit();
+            if !QUIT.load(Ordering::SeqCst) {
+                return glib::ControlFlow::Continue;
             }
-            glib::ControlFlow::Continue
+            motors.stop();
+            let done = main_loop.clone();
+            idle::reset_to_sleep(&motors, move || done.quit());
+            let late = main_loop.clone();
+            glib::timeout_add_local_once(EXIT_SLEEP, move || late.quit());
+            glib::ControlFlow::Break
         });
     }
 
@@ -186,7 +195,6 @@ fn main() {
         a.port
     );
     main_loop.run();
-    // Torque is left as it is: lowering the head is goto_sleep's job (phase 1).
     let _ = motors.pipeline.set_state(gst::State::Null);
     // gst::deinit waits for every pipeline: a playing one would hang it.
     motors.speaker.stop();

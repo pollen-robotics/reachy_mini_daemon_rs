@@ -779,6 +779,22 @@ recenters after 2 s and finds it again, a burst each time, not sway; the
 test now calls such runs inconclusive. Its face checks also used to block
 the pose sampling (get_tracked_face waits for the 1 Hz status): now aside.
 
+Back to sleep, limp, when nobody drives the robot (2026-10-27,
+`src/control/idle.rs`): after the conversation app the motors stayed
+powered at the sleep pose. Its shutdown calls the SDK's goto_sleep(),
+client-side gotos that never turn torque off; the Python daemon hides that
+with its idle reset (reset_to_sleep once its app lock frees) and its stop
+(reset_to_sleep too). The Rust daemon now does both: when the last
+`/ws/sdk` client and data-channel peer are gone, after Python's 1.5 s
+grace (a reconnect cancels it, a new client cuts a reset under way), and
+at SIGINT/SIGTERM before quitting (at most 10 s). The reset is Python's:
+nothing if already limp at the sleep pose (10 magic-mm), else torque on
+(pinned) and the daemon's goto_sleep, which glides there and ends limp. On
+a Wireless: `tests/compat/idle_reset.py` (the SDK's goto_sleep then
+leaving ends limp; a reconnect within 0.5 s keeps the head up) and an exit
+with the head up ends limp at the sleep pose. Shortcut: the trigger is
+"no client" until phase 4's app lock, which is Python's trigger.
+
 Python vs Rust on a Wireless (2026-10-26, each daemon fresh, 30 s per
 scenario; CPU in % of one core of 4, the daemon's process tree; memory
 RSS / PSS; the conversation app 1.1.1 listening with the mic muted):

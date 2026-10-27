@@ -4,6 +4,7 @@
 //! datasets from the hub.
 
 pub mod hub;
+pub mod idle;
 pub mod imu;
 pub mod motors;
 pub mod moves;
