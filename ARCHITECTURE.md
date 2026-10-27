@@ -203,12 +203,26 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   into `alsasink` + wobbler appsink, 12 s negotiation watchdog; `play_sound` =
   one `playbin` per sound with the speaker EQ bin; acquire/release rebuild the
   sender pipeline.
-- Remote: port `central_signaling_relay.py` line by line as one state machine
-  on the main loop (`SoupSession` for SSE and POST, `websocket_connect_async`
-  to `ws://127.0.0.1:8443`); Pierre's `relay.rs` is reference for the
-  session-id mapping only (it also lacks Bearer-only auth, heartbeat
-  negotiation, health poll, backoff, the 401 path, `endSession` reasons).
-  `RobotAppLock` lives in Rust with a loopback `/internal/app-lock/*` for the
+- Remote (decided 2026-10-27, replaces porting the relay): the signalling
+  server becomes its own process, `reachy-mini-signalling`, a second crate in
+  this repo (cargo workspace) on gst-plugins-rs' `gst-plugin-webrtc-signalling`
+  (tokio stays in that process). It serves LAN peers on `:8443` as today and
+  brings central in as a second way in: remote clients become ordinary peers
+  (SSE in, POST out, central's session ids used as the server's), so there's
+  no relay, no loopback client, no session-id map. The transport is
+  `central_signaling_relay.py`'s: Bearer HF token, heartbeat negotiation,
+  health poll, backoff, the 401 path, eviction, `endSession` reasons. The
+  daemon keeps one `webrtcsink` with the stock signaller,
+  `run-signalling-server=false`, `uri=ws://127.0.0.1:8443`; the stock
+  signaller doesn't reconnect, so the daemon rebuilds its WebRTC branch when
+  the server goes away. Session policy (one session, ghost takeover, app
+  lock, busy for the idle reset) stays daemon state: the server asks the
+  daemon before starting a session (loopback contract, after the spike). Why
+  (vs a composite signaller in the daemon): no static webrtc plugin nor tokio
+  in the daemon, the robot stays on central across daemon restarts, and
+  other producers (an app's own stream) can register, as on Reachy 2
+  (`docker_webrtc`). For now it's started by hand; its systemd unit and the
+  OS image come later, separately. `RobotAppLock` lives in Rust with a loopback `/internal/app-lock/*` for the
   sidecar's `AppManager`. HF token: read the same credential store Python
   writes, watch it with `gio::FileMonitor`, refresh through a loopback sidecar
   route; OAuth stays Python. TURN: `REACHY_TURN_URL` with the fastrtc default
@@ -818,7 +832,11 @@ output), the Rust one starts it by hand until phase 4. Rust reports
 Scripts: /tmp/rmd_bench/{measure.sh,bench_all.py,startup.sh} on the laptop.
 
 ### Phase 4: remote + sidecar + systemd swap
-Relay port, app lock, idle reset, token store watch; Python `--sidecar` flag +
+Spike first: `reachy-mini-signalling` with central bridged in, the daemon on
+the stock signaller (rebuilding WebRTC when the server restarts); on the
+robot, a JS SDK session through central and a LAN Python SDK session at
+once, then a server restart mid-run. Then: session gate, app lock (its
+release becomes the idle reset's trigger), token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
 RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback
 (`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).
