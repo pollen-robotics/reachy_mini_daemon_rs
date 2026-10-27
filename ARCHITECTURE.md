@@ -195,7 +195,8 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   python-zeroconf's `allow_name_change` did.
 - Media: plain graph assembly porting `media_server.py`: `libcamerasrc ! tee` →
   `unixfdsink` IPC (kept, apps and the tracker use it) + `webrtcsink
-  run-signalling-server=true meta=name=reachymini video-caps=video/x-h264`;
+  meta=name=reachymini video-caps=video/x-h264` on the external signalling
+  server (Remote, below);
   `alsasrc` ReSpeaker with Opus FEC via `encoder-setup`; per consumer: TURN
   URIs, ordered `data` channel (typed `gst_webrtc::WebRTCDataChannel`, no
   `unsafe`), lazy unordered `pose` channel on first `subscribe_pose` (old
@@ -204,18 +205,21 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   one `playbin` per sound with the speaker EQ bin; acquire/release rebuild the
   sender pipeline.
 - Remote (decided 2026-10-27, replaces porting the relay): the signalling
-  server becomes its own process, `reachy-mini-signalling`, a second crate in
-  this repo (cargo workspace) on gst-plugins-rs' `gst-plugin-webrtc-signalling`
+  server becomes its own process, `reachy-mini-signalling`, in its own repo
+  (FabienDanieau/reachy_mini_signalling, workspace `reachy_mini_signalling/`),
+  on gst-plugins-rs' stock `gst-plugin-webrtc-signalling` server and handler
   (tokio stays in that process). It serves LAN peers on `:8443` as today and
-  brings central in as a second way in: remote clients become ordinary peers
-  (SSE in, POST out, central's session ids used as the server's), so there's
-  no relay, no loopback client, no session-id map. The transport is
+  brings central in as a second way in: each central session is a virtual
+  consumer peer injected into the handler's peer stream (SSE in, POST out),
+  and a virtual listener tracks the daemon's producer; the one map left links
+  central's session ids to the handler's. No relay, no loopback client. The transport is
   `central_signaling_relay.py`'s: Bearer HF token, heartbeat negotiation,
   health poll, backoff, the 401 path, eviction, `endSession` reasons. The
   daemon keeps one `webrtcsink` with the stock signaller,
-  `run-signalling-server=false`, `uri=ws://127.0.0.1:8443`; the stock
-  signaller doesn't reconnect, so the daemon rebuilds its WebRTC branch when
-  the server goes away. Session policy (one session, ghost takeover, app
+  `uri=ws://127.0.0.1:8443`; the stock signaller doesn't reconnect, so when
+  the server goes away the daemon runs camera socket only, polls the port
+  every 2 s and rebuilds WebRTC once it answers (`src/media/mod.rs`,
+  `signalling_lost`). Session policy (one session, ghost takeover, app
   lock, busy for the idle reset) stays daemon state: the server asks the
   daemon before starting a session (loopback contract, after the spike). Why
   (vs a composite signaller in the daemon): no static webrtc plugin nor tokio
@@ -832,10 +836,13 @@ output), the Rust one starts it by hand until phase 4. Rust reports
 Scripts: /tmp/rmd_bench/{measure.sh,bench_all.py,startup.sh} on the laptop.
 
 ### Phase 4: remote + sidecar + systemd swap
-Spike first: `reachy-mini-signalling` with central bridged in, the daemon on
-the stock signaller (rebuilding WebRTC when the server restarts); on the
-robot, a JS SDK session through central and a LAN Python SDK session at
-once, then a server restart mid-run. Then: session gate, app lock (its
+Spike done (2026-10-27, on a Wireless): a remote client through central
+(webrtcbin consumer speaking the JS SDK's central protocol) got 2,295 video
+buffers while a LAN Python SDK session got 677 frames, at once. Server
+killed mid-run: the camera socket kept streaming, WebRTC came back with the
+server (1,861 buffers and 539 frames after). The robot's webrtcsink (1.29)
+announces protocol v1.1, which the 0.15 server ignores with a warning; the
+data channel through central and the JS SDK itself are still to test. Then: session gate, app lock (its
 release becomes the idle reset's trigger), token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
 RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback

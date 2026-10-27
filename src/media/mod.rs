@@ -7,7 +7,7 @@
 //! ```text
 //! libcamerasrc ! YUY2 1280x720 30 fps ! tee ─┬ queue ! videorate max-rate=10
 //!                                            │   ! unixfdsink /tmp/reachymini_camera_socket
-//!                                            └ queue ! webrtcsink (H264, signalling :8443)
+//!                                            └ queue ! webrtcsink (H264, signalling: reachy-mini-signalling on :8443)
 //! alsasrc reachymini_audio_src ! queue ──────────────── webrtcsink (Opus)
 //! ```
 //!
@@ -57,6 +57,8 @@ pub fn available() -> bool {
 /// The media pipeline, owned for the routes that lend it out and take it back.
 pub struct Media {
     sender: RefCell<Option<Sender>>,
+    /// Waiting for the signalling server to come back (camera socket only).
+    recovering: std::cell::Cell<bool>,
     mock: bool,
     output: Output,
     /// The motor pipeline's mixer, which head tracking aims.
@@ -68,6 +70,7 @@ impl Media {
     pub fn start(mock: bool, output: Output, mix: gst::Element) -> Rc<Media> {
         let media = Rc::new(Media {
             sender: RefCell::default(),
+            recovering: Default::default(),
             mock,
             output,
             mix,
@@ -80,14 +83,63 @@ impl Media {
 
     /// With WebRTC if it starts, else the camera socket alone: a missing
     /// plugin, mic or busy :8443 must not take the local camera with it.
-    fn open(&self) -> Result<(), glib::BoolError> {
-        let sender = Sender::start(self.mock, Some(&self.output), &self.mix).or_else(|e| {
-            eprintln!("media: no WebRTC ({e}), camera socket only");
-            Sender::start(self.mock, None, &self.mix)
-        })?;
+    fn open(self: &Rc<Self>) -> Result<(), glib::BoolError> {
+        let media = Rc::downgrade(self);
+        let lost: Lost = Box::new(move || {
+            if let Some(m) = media.upgrade() {
+                m.signalling_lost()
+            }
+        });
+        let sender =
+            Sender::start(self.mock, Some((&self.output, lost)), &self.mix).or_else(|e| {
+                eprintln!("media: no WebRTC ({e}), camera socket only");
+                Sender::start(self.mock, None, &self.mix)
+            })?;
         crate::graph::add("media", &sender.pipeline);
         *self.sender.borrow_mut() = Some(sender);
         Ok(())
+    }
+
+    /// webrtcsink lost the signalling server (reachy-mini-signalling, its
+    /// own process): the stock signaller doesn't reconnect and errors out.
+    /// The camera socket goes on alone until the server answers again, then
+    /// WebRTC is rebuilt. Also a daemon started before the server.
+    fn signalling_lost(self: &Rc<Self>) {
+        if released() || self.recovering.replace(true) {
+            return;
+        }
+        eprintln!("media: no signalling server, camera socket only until it's back");
+        self.sender.take();
+        match Sender::start(self.mock, None, &self.mix) {
+            Ok(sender) => {
+                crate::graph::add("media", &sender.pipeline);
+                *self.sender.borrow_mut() = Some(sender);
+            }
+            Err(e) => eprintln!("media: not restarted: {e}"),
+        }
+        let media = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_secs(2), move || {
+            let Some(m) = media.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            if released() {
+                m.recovering.set(false);
+                return glib::ControlFlow::Break;
+            }
+            let addr = std::net::SocketAddr::from(([127, 0, 0, 1], SIGNALLING_PORT));
+            if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200))
+                .is_err()
+            {
+                return glib::ControlFlow::Continue;
+            }
+            eprintln!("media: signalling server back, WebRTC again");
+            m.recovering.set(false);
+            m.sender.take();
+            if let Err(e) = m.open() {
+                eprintln!("media: not restarted: {e}");
+            }
+            glib::ControlFlow::Break
+        });
     }
 
     /// Daemon.release_media: frees the camera for an app. Idempotent.
@@ -98,7 +150,7 @@ impl Media {
     }
 
     /// Daemon.acquire_media: takes the camera back after a release.
-    pub fn acquire(&self) -> Result<(), glib::BoolError> {
+    pub fn acquire(self: &Rc<Self>) -> Result<(), glib::BoolError> {
         if !released() {
             return Ok(());
         }
@@ -175,9 +227,15 @@ fn filter(name: &str, caps: gst::Caps) -> gst::Element {
     f
 }
 
-/// webrtcsink with media_server's settings: its own signalling server on
-/// :8443 (where the SDK's webrtcsrc looks for `name=reachymini`), Opus with
-/// in-band FEC for each consumer.
+/// The signalling server, reachy-mini-signalling: LAN peers (the SDK's
+/// webrtcsrc looks for `name=reachymini` there) and central's.
+const SIGNALLING_PORT: u16 = 8443;
+
+/// Told when webrtcsink loses the signalling server. Main loop.
+type Lost = Box<dyn Fn()>;
+
+/// webrtcsink with media_server's settings, on the signalling server's
+/// stock client, Opus with in-band FEC for each consumer.
 fn webrtcsink(mock: bool) -> Result<gst::Element, glib::BoolError> {
     // From gst-plugins-rs: found only when GST_PLUGIN_PATH points at it.
     let sink = gst::ElementFactory::make("webrtcsink")
@@ -189,7 +247,8 @@ fn webrtcsink(mock: bool) -> Result<gst::Element, glib::BoolError> {
             .field("name", "reachymini")
             .build(),
     );
-    sink.set_property("run-signalling-server", true);
+    sink.property::<glib::Object>("signaller")
+        .set_property("uri", format!("ws://127.0.0.1:{SIGNALLING_PORT}"));
     if !mock {
         // The Pi's v4l2h264enc, rather than a software VP8/VP9 encoder.
         sink.set_property("video-caps", gst::Caps::new_empty_simple("video/x-h264"));
@@ -348,7 +407,7 @@ impl Sender {
     /// `webrtc` they also go to webrtcsink.
     pub fn start(
         mock: bool,
-        webrtc: Option<&Output>,
+        webrtc: Option<(&Output, Lost)>,
         mix: &gst::Element,
     ) -> Result<Sender, glib::BoolError> {
         let pipeline = gst::Pipeline::with_name("media");
@@ -405,8 +464,10 @@ impl Sender {
         gst::Element::link_many(ipc_chain)?;
         Self::add_small_stream(&pipeline, &camera, &tee, mock, mix)?;
         let incoming = Incoming::default();
-        if let Some(output) = webrtc {
+        let mut lost = None;
+        if let Some((output, on_lost)) = webrtc {
             Self::add_webrtc(&pipeline, &tee, mock, &incoming, output)?;
+            lost = Some(on_lost);
         }
 
         let watch = pipeline
@@ -417,7 +478,15 @@ impl Sender {
                 move |_, msg| {
                     match msg.view() {
                         gst::MessageView::Error(e) => {
-                            eprintln!("media: {} ({:?})", e.error(), e.debug())
+                            eprintln!("media: {} ({:?})", e.error(), e.debug());
+                            // webrtcsink's wording for its signaller failing, in the debug
+                            // string; any other error would rebuild into itself, forever.
+                            let signalling =
+                                e.debug().is_some_and(|d| d.contains("Signalling error"));
+                            // Not from inside this watch: it goes with the pipeline.
+                            if signalling && let Some(lost) = lost.take() {
+                                glib::idle_add_local_once(lost);
+                            }
                         }
                         gst::MessageView::Warning(w) => eprintln!("media: {}", w.error()),
                         gst::MessageView::Element(e) => {

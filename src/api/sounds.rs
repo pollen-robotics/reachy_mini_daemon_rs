@@ -210,7 +210,7 @@ fn clear_incoming_audio(media: &crate::media::Media) -> Status {
     path = "/api/media/acquire",
     responses((status = 200, body = Status), (status = 500, body = HttpError))
 )]
-fn acquire_media(msg: &soup::ServerMessage, media: &crate::media::Media) {
+fn acquire_media(msg: &soup::ServerMessage, media: &Rc<crate::media::Media>) {
     match media.acquire() {
         Ok(()) => reply(msg, 200, &OK),
         // Python answered ok regardless.
