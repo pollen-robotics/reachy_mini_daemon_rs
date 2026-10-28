@@ -80,6 +80,30 @@ library never subtracts 2048, so 22.9 °C reads as about 278.9 °C. Not seen
 on a running robot (its IMU sits at ~30 °C), but a cold boot in a cool room
 reports it. Fix: `if raw > 1023: raw -= 2048` before `* 0.125 + 23`.
 
+### 9. Closing the desktop app takes the robot off central
+`daemon/daemon.py`, `Daemon.stop` (what `/api/daemon/stop` runs): besides
+resting the robot, it stops the central signaling relay and the media
+server. The desktop app calls it whenever its window closes, so a Wireless
+then vanishes from the phone's robot list until something starts the daemon
+again; the mobile app's `ensureDaemonRunning` (BLE setup) exists to undo it.
+Seen on the robot.
+
+Fix: let stop rest the robot only (goto_sleep or torque off, state
+`stopped`) and keep the relay and the media up; start then only wakes the
+robot. The Rust daemon does this.
+
+### 10. An app outlives the daemon that started it
+`apps/manager.py`, `start_app`: the app is spawned with
+`asyncio.create_subprocess_exec` and nothing ties it to its parent. If the
+daemon dies without its shutdown (SIGKILL, OOM, a crash), the app keeps
+running and driving the robot, the restarted daemon doesn't know it, and a
+second app can be started beside it. Seen on the robot with the same
+`AppManager` code running in the Rust daemon's sidecar: the conversation app
+survived a SIGKILL of its parent.
+
+Fix: on Linux, `preexec_fn` setting `PR_SET_PDEATHSIG` to SIGTERM (via
+`ctypes` and `prctl`), so the kernel stops the app with its parent.
+
 ## Cheap wins
 
 - **`clear_player`'s comment points at the wrong buffer.**
