@@ -22,7 +22,7 @@ use std::time::Duration;
 use gst::prelude::*;
 use soup::prelude::*;
 
-use api::{app_lock, guard, logs, protocol, rest, sdk, sounds, volume};
+use api::{app_lock, guard, logs, protocol, rest, sdk, sidecar, sounds, volume};
 use control::{hub, idle, imu, motors, moves};
 use media::{channel, speaker, tracking, turn};
 
@@ -148,6 +148,7 @@ fn main() {
     logs::register(&server);
     channel::register(&server);
     app_lock::register(&server);
+    sidecar::start(&server);
     volume::init();
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
@@ -182,6 +183,7 @@ fn main() {
                 return glib::ControlFlow::Continue;
             }
             motors.stop();
+            sidecar::stop();
             let done = main_loop.clone();
             idle::reset_to_sleep(&motors, move || done.quit());
             let late = main_loop.clone();

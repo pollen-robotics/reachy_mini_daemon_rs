@@ -9,6 +9,7 @@ pub mod logs;
 pub mod protocol;
 pub mod rest;
 pub mod sdk;
+pub mod sidecar;
 pub mod sounds;
 pub mod uploads;
 pub mod volume;

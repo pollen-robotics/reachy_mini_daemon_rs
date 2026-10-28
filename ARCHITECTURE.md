@@ -60,12 +60,19 @@ axum.
 - Load is a few clients and small JSON at 50 Hz; CPU work lives on pipeline
   threads. If the HTTP side ever needs more, `SoupServer` can run on its own
   `MainContext` thread without changing the design.
-- **Python sidecar** on `127.0.0.1:8001`, spawned by the Rust daemon: the
-  existing FastAPI factory with a `--sidecar` flag (apps, hf_auth OAuth, wifi,
-  update, cache, volume). Rust reverse-proxies those prefixes (plus the one
-  live WS, `/update/ws/logs`) and bridges JSON-RPC `apps.*`/app RPC over a
-  persistent WS to it. Dead prefixes (`/api/kinematics`, `/api/audio/config`,
-  `/apps/ws/apps-manager`) are not proxied. Rust in front because the hot paths
+- **Python sidecar** on `127.0.0.1:8001`, spawned (and respawned) by the
+  Rust daemon from `REACHY_SIDECAR`, its command line (`src/api/sidecar.rs`):
+  `python -m reachy_mini.daemon.app.sidecar`, a FastAPI app of its own in
+  the reachy_mini repo (branch `rust_daemon_sidecar`), reusing the routers,
+  `AppManager` and `JsonRpcRelay` as they are. Rust proxies `/api/apps`,
+  `/api/hf-auth`, `/api/telemetry`, `/update`, `/wifi`, `/cache` (redirects
+  passed through for OAuth) and bridges JSON-RPC frames (`apps.*`, a running
+  app's methods) over one WebSocket, `/internal/rpc`: `{client, frame}` in,
+  the reply back to its client, `client: null` a notification to every
+  client. No sidecar: a JSON-RPC call is answered `unavailable` at once.
+  Not proxied: `/update/ws/logs` (the Rust update channel replaces it) and
+  the dead prefixes (`/api/kinematics`, `/api/audio/config`,
+  `/apps/ws/apps-manager`). Rust in front because the hot paths
   (`/ws/sdk`, data channel, IPC socket, signalling, mDNS) must not cross
   uvicorn, and the relay must own the app lock.
 
@@ -317,8 +324,7 @@ reachy_mini_daemon/            # this repo, one crate
   src/control/                 # motor + IMU pipelines and what they play: motors, moves, record, imu, hub
   src/media/                   # camera/mic/WebRTC pipeline (mod.rs), data channels, TURN, tracking, speaker
   src/api/                     # SoupServer side: protocol, sdk (/ws/sdk + dispatch), rest, guard, sounds,
-                               #   volume, logs, uploads
-                               # later: relay, app_lock, sidecar/ (spawn, proxy, rpc bridge)
+                               #   volume, logs, uploads, app_lock, sidecar (spawn, proxy, rpc bridge)
   docker/                      # reachy_mini_gst's images + libsoup-3.0-dev (native and arm64)
 ../reachy_mini_gst/            # plugin, path dependency, linked as rlib; gets reachymix + element changes
 ```
@@ -864,9 +870,15 @@ JS SDK through central passes the same steps on both daemons (connect,
 version/name/IMU, get_state, pose channel, video, wake_up, goto_sleep),
 except `rpcCall`, which waits for the sidecar. Session gate done
 (2026-10-28): a killed client's link reads idle 13 s later, and central's
-reasonless drop then ends it. App lock done (2026-10-28). Then: token store watch; Python `--sidecar` flag +
-`RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
-RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback
+reasonless drop then ends it. App lock and sidecar done (2026-10-28), on
+a Wireless with the JS SDK through central: `apps.status`,
+`apps.list_installed`, `apps.start` of the conversation app by the client
+(its session kept, video flowing), `apps.stop`; a REST `start-app` from
+the LAN then evicted a fresh session, the SDK showing "a local Python app
+started" 0.9 s later; the idle reset followed each app exit, and the
+sidecar exits with the daemon. Then: token store watch (the signalling
+server rereads the token only when it reconnects); `launcher.sh` and unit
+swap with rollback
 (`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).
 Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,
 `rpcCall('apps.status')`, `robot_busy`), conversation app end to end, desktop
