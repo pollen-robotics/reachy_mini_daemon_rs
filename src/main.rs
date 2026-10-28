@@ -24,7 +24,7 @@ use soup::prelude::*;
 
 use api::{app_lock, guard, logs, protocol, rest, sdk, sidecar, sounds, volume};
 use control::{hub, idle, imu, motors, moves};
-use media::{channel, speaker, tracking, turn};
+use media::{channel, speaker, turn};
 
 static QUIT: AtomicBool = AtomicBool::new(false);
 
@@ -84,10 +84,7 @@ fn main() {
         &port,
         speaker,
         Box::new(|j| sdk::broadcast_from_thread(sdk::joint_positions(j))),
-        Box::new(|p| {
-            sdk::broadcast_from_thread(sdk::head_pose(p));
-            tracking::feed_pose(p);
-        }),
+        Box::new(|p| sdk::broadcast_from_thread(sdk::head_pose(p))),
     ));
     let main_loop = glib::MainLoop::new(None, false);
     // No camera only costs media: the motors and the API run without it.

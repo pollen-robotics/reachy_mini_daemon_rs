@@ -5,7 +5,8 @@
 //! ```text
 //! reachyminisrc ─ tee ─┬─ appsink joints                 → joint_positions
 //!                      └─ reachyfk ─ tee ─┬─ appsink pose → head_pose
-//!                                         └─ reachymix.pose
+//!                                         ├─ reachymix.pose
+//!                                         └─ intersink "pose" → tracking (reachyfacetrack.pose)
 //! reachymix ─ tee ─┬─ reachyik ─ reachyminisink
 //!                   └─ valve ─ appsink record    → recorded_data (record.rs)
 //! ```
@@ -129,6 +130,10 @@ impl Motors {
         let fk = make("reachyfk", "fk");
         let pose_tee = make("tee", "pose_tee");
         let pose = tap("pose", on_pose);
+        // The measured pose for the tracker, stamped with its read time.
+        let to_tracking = make("intersink", "pose_to_tracking");
+        to_tracking.set_property("producer-name", crate::media::tracking::POSE);
+        to_tracking.set_property("sync", false);
         let mix = make("reachymix", "mix");
         // The tracker's aim, from the media pipeline whenever it runs.
         let aim = make("intersrc", "tracking_aim");
@@ -150,6 +155,7 @@ impl Motors {
                 &fk,
                 &pose_tee,
                 &pose,
+                &to_tracking,
                 &mix,
                 &aim,
                 &commanded,
@@ -160,6 +166,7 @@ impl Motors {
         gst::Element::link_many([&positions, &joints_tee, &joints]).unwrap();
         gst::Element::link_many([&joints_tee, &fk, &pose_tee, &pose]).unwrap();
         pose_tee.link_pads(None, &mix, Some("pose")).unwrap();
+        pose_tee.link(&to_tracking).unwrap();
         aim.link_pads(None, &mix, Some("aim")).unwrap();
         gst::Element::link_many([&mix, &commanded, &ik, &sink]).unwrap();
         let recorder = Recorder::new(&pipeline, &commanded);

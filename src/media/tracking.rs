@@ -7,7 +7,7 @@
 //! ```text
 //! camera src_0 (ISP, 320x180 YUY2) ! queue ! valve ! videorate 10 fps ! v4l2convert ! RGB
 //!   ! queue ! onnxinference (YuNet) ! yunettensordec ! reachyfacetrack ! intersink -> motor pipeline: intersrc ! reachymix.aim
-//! appsrc (measured pose, from the motor pipeline's pose tap) -> reachyfacetrack.pose
+//! intersrc "pose" (the motor pipeline's measured pose, with its read time) -> reachyfacetrack.pose
 //! intersrc "doa" (doa.rs) ! valve -> reachyfacetrack.sound: speech leads the head until a face is seen
 //! ```
 //!
@@ -22,7 +22,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
-use std::sync::Mutex;
 
 use gst::prelude::*;
 use serde_json::{Value, json};
@@ -37,11 +36,12 @@ pub const WIDTH: i32 = 320;
 pub const HEIGHT: i32 = 180;
 const DETECT_FPS: i32 = 10;
 
-/// The intersink/intersrc name the aim crosses pipelines by.
+/// The intersink/intersrc names the aim and the measured pose cross
+/// pipelines by. The pose keeps its read time: the pipelines share one
+/// timeline (motors::on_timeline), so reachyfacetrack matches it with the
+/// frames' and readings' capture times.
 pub const AIM: &str = "tracking-aim";
-
-/// The pose feed, pushed from the motor pipeline's thread.
-static POSE: Mutex<Option<gst_app::AppSrc>> = Mutex::new(None);
+pub const POSE: &str = "measured-pose";
 
 #[derive(Clone)]
 struct Branch {
@@ -65,14 +65,6 @@ fn no_face() -> Value {
 /// The latest FaceTarget, for get_tracked_face and the state snapshot.
 pub fn face() -> Value {
     FACE.with_borrow(Value::clone)
-}
-
-/// The motor pipeline's measured pose (19 values), to the tracker. Any thread.
-pub fn feed_pose(values: &[f64]) {
-    if let Some(src) = &*POSE.lock().unwrap() {
-        let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
-        let _ = src.push_buffer(gst::Buffer::from_mut_slice(bytes));
-    }
 }
 
 /// A reachyfacetrack-face message: the FaceTarget, `ts` on the monotonic
@@ -192,21 +184,12 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
     aim.set_property("producer-name", AIM);
     // Applied on arrival, as the tick samples it.
     aim.set_property("sync", false);
-    let pose = gst_app::AppSrc::builder()
-        .name("measured_pose")
-        .caps(&gst::Caps::new_empty_simple(gstreachymini::TARGET_CAPS))
-        .is_live(true)
-        .format(gst::Format::Time)
-        // Stamped on arrival: within a few ms of the read.
-        .do_timestamp(true)
-        .build();
-    // Late poses are worth nothing: keep the newest few.
-    pose.set_property("max-buffers", 4u64);
-    pose.set_property_from_str("leaky-type", "downstream");
+    let pose = make("intersrc", "measured_pose");
+    pose.set_property("producer-name", POSE);
 
     let bin = gst::Bin::with_name("tracking");
     bin.add_many(&video)?;
-    bin.add_many([&track, &aim, pose.upcast_ref(), &doa, &sound])?;
+    bin.add_many([&track, &aim, &pose, &doa, &sound])?;
     gst::Element::link_many(&video)?;
     video[6].link_pads(Some("src"), &track, Some("sink"))?;
     pose.link_pads(Some("src"), &track, Some("pose"))?;
@@ -216,7 +199,6 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
     bin.add_pad(&gst::GhostPad::with_target(
         &valve.static_pad("sink").unwrap(),
     )?)?;
-    *POSE.lock().unwrap() = Some(pose);
     BRANCH.set(Some(Branch {
         valve,
         sound,
@@ -266,7 +248,6 @@ fn close(b: &Branch) {
 
 /// The media pipeline went down (release, exit): the branch with it.
 pub fn forget() {
-    *POSE.lock().unwrap() = None;
     if let Some(b) = BRANCH.take() {
         close(&b);
     }
