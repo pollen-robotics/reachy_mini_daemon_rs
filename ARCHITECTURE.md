@@ -886,7 +886,15 @@ the sidecar: `conversation.status` answered, and 167 level, 25 activity, 3
 turn, 1 transcript notifications reached the JS client in 10 s. Token
 watch done: a signed-out store took the robot off central (the server
 left at once, central dropped it within its lease) and TURN noticed; the
-store restored, both were back within a second. Then: `launcher.sh` and
+store restored, both were back within a second. The native apps'
+daemon routes (2026-10-28): `/api/daemon/start|stop` toggle the status's
+`state` and rest the robot (stop: `goto_sleep` or limp; start: torque on
+and `wake_up` if asked) but keep media and central, where Python's backend
+stop dropped both and the robot off the phone's list when the desktop app
+closed; `/api/daemon/robot-name` renames live (central had the new name at
+the next heartbeat). For the conversation-app proof of concept the robot
+is started by hand (signalling server, then the daemon with
+`REACHY_SIDECAR`); the units come later. Then: `launcher.sh` and
 unit swap with rollback
 (`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).
 Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,

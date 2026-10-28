@@ -28,6 +28,10 @@ use crate::control::motors::Motors;
     ),
     paths(
         get_daemon_status,
+        start_daemon,
+        stop_daemon,
+        get_robot_name,
+        set_robot_name,
         get_motor_status,
         set_motor_mode,
         get_full_state,
@@ -41,6 +45,18 @@ struct ApiDoc;
 #[derive(Serialize, ToSchema)]
 pub struct HttpError {
     detail: &'static str,
+}
+
+/// bg_job_register's answer. Nothing runs as a job here: the id is only
+/// for clients that expect one.
+#[derive(Serialize, ToSchema)]
+struct Job {
+    job_id: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+struct RobotName {
+    name: Option<String>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -217,6 +233,81 @@ fn get_daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
     sdk::daemon_status(motors, wireless)
 }
 
+/// Start the daemon: the robot back in use, woken up if asked.
+#[utoipa::path(
+    post,
+    path = "/api/daemon/start",
+    params(("wake_up" = bool, Query)),
+    responses((status = 200, body = Job), (status = 409, body = HttpError, description = "Still going to sleep"))
+)]
+fn start_daemon(msg: &soup::ServerMessage, motors: &Rc<Motors>, wake_up: bool) {
+    // A wake_up now would be dropped (one move at a time) and the sleep
+    // would end limp, the status running.
+    if sdk::daemon_state() == "stopping" {
+        return error(msg, 409, "Daemon is busy.");
+    }
+    sdk::set_daemon_state("running");
+    if wake_up {
+        // The move needs the torque; a client enables it first.
+        motors.set_torque(true, None);
+        crate::control::moves::play_wake_up(motors);
+    }
+    let job_id = glib::uuid_string_random().into();
+    reply(msg, 200, &Job { job_id })
+}
+
+/// Stop the daemon, optionally putting the robot to sleep. The robot rests
+/// (asleep, or limp where it is); unlike Python's backend stop, its media
+/// and its place on central stay, so a closing desktop app doesn't take
+/// the robot out of the phone's reach.
+#[utoipa::path(post, path = "/api/daemon/stop", params(("goto_sleep" = bool, Query)), responses((status = 200, body = Job)))]
+fn stop_daemon(motors: &Rc<Motors>, goto_sleep: bool) -> Job {
+    if goto_sleep {
+        // The idle reset's: waits out a running move, ends limp.
+        sdk::set_daemon_state("stopping");
+        crate::control::idle::reset_to_sleep(motors, || {
+            if sdk::daemon_state() == "stopping" {
+                sdk::set_daemon_state("stopped");
+            }
+        });
+    } else {
+        sdk::set_daemon_state("stopped");
+        motors.set_torque(false, None);
+    }
+    Job {
+        job_id: glib::uuid_string_random().into(),
+    }
+}
+
+/// Return the robot's current display name.
+#[utoipa::path(get, path = "/api/daemon/robot-name", responses((status = 200, body = RobotName)))]
+fn get_robot_name() -> RobotName {
+    RobotName {
+        name: Some(crate::mdns::robot_name()),
+    }
+}
+
+/// Persist a new robot display name and apply it live (mDNS now, central
+/// at the signalling server's next heartbeat).
+#[utoipa::path(
+    post,
+    path = "/api/daemon/robot-name",
+    request_body = RobotName,
+    responses((status = 200, body = RobotName), (status = 422, body = HttpError))
+)]
+fn set_robot_name(msg: &soup::ServerMessage) {
+    let body = msg.request_body().and_then(|b| b.flatten());
+    let asked = serde_json::from_slice::<RobotName>(body.as_deref().unwrap_or_default())
+        .ok()
+        .and_then(|r| r.name)
+        // RobotNameRequest: 1 to 64 characters.
+        .filter(|n| (1..=64).contains(&n.chars().count()));
+    match asked.and_then(|n| crate::mdns::set_robot_name(&n)) {
+        Some(name) => reply(msg, 200, &RobotName { name: Some(name) }),
+        None => error(msg, 422, "Invalid robot name"),
+    }
+}
+
 /// Get the current status of the motors.
 #[utoipa::path(get, path = "/api/motors/status", responses((status = 200, body = MotorStatus)))]
 fn get_motor_status(motors: &Motors) -> MotorStatus {
@@ -336,6 +427,23 @@ pub fn register(server: &soup::Server, motors: Rc<Motors>, wireless: bool) {
         "/api/daemon/status",
         Box::new(move |msg| reply(msg, 200, &get_daemon_status(&m, wireless))),
     );
+    let m = motors.clone();
+    route(server, "POST", "/api/daemon/start", move |msg, _| {
+        let wake_up = query(msg).get("wake_up").is_some_and(|v| v == "true");
+        start_daemon(msg, &m, wake_up)
+    });
+    let m = motors.clone();
+    route(server, "POST", "/api/daemon/stop", move |msg, _| {
+        let goto_sleep = query(msg).get("goto_sleep").is_some_and(|v| v == "true");
+        reply(msg, 200, &stop_daemon(&m, goto_sleep))
+    });
+    server.add_handler(Some("/api/daemon/robot-name"), |_, msg, _, _| {
+        match msg.method().as_deref() {
+            Some("GET") => reply(msg, 200, &get_robot_name()),
+            Some("POST") => set_robot_name(msg),
+            _ => error(msg, 405, "Method Not Allowed"),
+        }
+    });
     let m = motors.clone();
     get(
         "/api/motors/status",

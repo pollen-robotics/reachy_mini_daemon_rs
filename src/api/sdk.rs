@@ -70,12 +70,28 @@ pub fn now_iso() -> String {
         .unwrap_or_default()
 }
 
+thread_local! {
+    /// DaemonState as /api/daemon/stop and start set it: running, stopping
+    /// (going to sleep), stopped.
+    static STATE: std::cell::Cell<&'static str> = const { std::cell::Cell::new("running") };
+}
+
+/// Main loop.
+pub fn daemon_state() -> &'static str {
+    STATE.get()
+}
+
+/// Main loop.
+pub fn set_daemon_state(state: &'static str) {
+    STATE.set(state);
+}
+
 /// Fields no client reads are constants.
 pub fn daemon_status(motors: &Motors, wireless: bool) -> DaemonStatus {
     DaemonStatus {
         kind: "daemon_status".into(),
         robot_name: crate::mdns::robot_name(),
-        state: "running".into(),
+        state: STATE.get().into(),
         wireless_version: wireless,
         desktop_app_daemon: false,
         simulation_enabled: false,

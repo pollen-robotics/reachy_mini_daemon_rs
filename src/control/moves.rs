@@ -271,7 +271,7 @@ fn dataset(name: &str) -> Option<BTreeMap<String, PathBuf>> {
 
 /// routers/move.py's MoveUUID.
 #[derive(Serialize, ToSchema)]
-struct MoveUuid {
+pub struct MoveUuid {
     uuid: String,
 }
 
@@ -403,7 +403,7 @@ pub fn recorded(dataset_name: &str, move_name: &str) -> Result<Move<'static>, (u
 
 /// Request the robot to wake up.
 #[utoipa::path(post, path = "/api/move/play/wake_up", responses((status = 200, body = MoveUuid)))]
-fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
+pub fn play_wake_up(motors: &Rc<Motors>) -> MoveUuid {
     start_task(motors, wake_up())
 }
 

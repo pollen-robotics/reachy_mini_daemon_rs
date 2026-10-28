@@ -8,6 +8,7 @@ Run with reachy_mini's venv, against a daemon (--mock-bus on the laptop):
 import json
 import socket
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -26,8 +27,13 @@ port = int(port or 8000)
 base = f"http://{host}:{port}"
 
 
-def call(path: str, method: str = "GET", headers: dict | None = None) -> tuple[int, object]:
-    req = urllib.request.Request(base + path, method=method, headers=headers or {})
+def call(path: str, method: str = "GET", headers: dict | None = None, body: dict | None = None) -> tuple[int, object]:
+    headers = dict(headers or {})
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=5) as r:
             body = r.read()
@@ -61,6 +67,37 @@ print("/api/motors/set_mode: enabled, disabled round-trip")
 assert call("/api/motors/set_mode/gravity_compensation", "POST")[0] == 400
 assert call("/api/motors/set_mode/whatever", "POST")[0] == 422
 assert call("/api/motors/status", "POST")[0] == 405
+
+
+def state() -> tuple[str, str]:
+    s = DaemonStatus.model_validate(call("/api/daemon/status")[1])
+    return s.state.value, s.backend_status.motor_control_mode.value
+
+
+# The daemon start/stop the native apps call (the robot moves: wake, sleep).
+code, job = call("/api/daemon/start?wake_up=true", "POST")
+assert code == 200 and job["job_id"], (code, job)
+assert state() == ("running", "enabled"), state()
+assert call("/api/daemon/stop?goto_sleep=true", "POST")[0] == 200
+# The sleep waits for the wake_up; meanwhile a start is refused, as Python's.
+assert state()[0] == "stopping", state()
+assert call("/api/daemon/start?wake_up=false", "POST") == (409, {"detail": "Daemon is busy."})
+deadline = time.time() + 20
+while state() != ("stopped", "disabled"):
+    assert time.time() < deadline, state()
+    time.sleep(0.2)
+assert call("/api/daemon/start?wake_up=false", "POST")[0] == 200 and state()[0] == "running"
+assert call("/api/daemon/stop?goto_sleep=false", "POST")[0] == 200
+assert state() == ("stopped", "disabled"), state()
+assert call("/api/daemon/start?wake_up=false", "POST")[0] == 200
+# The rename, restored after.
+name = call("/api/daemon/robot-name")[1]["name"]
+assert call("/api/daemon/robot-name", "POST", body={"name": ""})[0] == 422
+assert call("/api/daemon/robot-name", "POST", body={"name": "x" * 65})[0] == 422
+assert call("/api/daemon/robot-name", "POST", body={"name": f"{name}-compat"}) == (200, {"name": f"{name}-compat"})
+assert DaemonStatus.model_validate(call("/api/daemon/status")[1]).robot_name == f"{name}-compat"
+assert call("/api/daemon/robot-name", "POST", body={"name": name}) == (200, {"name": name})
+print(f"/api/daemon: start/stop (stopping refuses a start), robot-name round-trip ({name})")
 
 with connect(f"ws://{host}:{port}/api/state/ws/full?frequency=20&with_head_joints=true") as ws:
     frames = [FullState.model_validate_json(ws.recv(timeout=2)) for _ in range(10)]
