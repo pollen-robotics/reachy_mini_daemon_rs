@@ -74,8 +74,7 @@ fn publish(data: ImuData) {
 /// to Null before gst::deinit.
 pub fn start() -> Option<gst::Pipeline> {
     let pipeline = gst::Pipeline::with_name("imu");
-    // One timeline with the other pipelines (ARCHITECTURE.md).
-    pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+    crate::control::motors::on_timeline(&pipeline);
     let sink = tap(
         "imu",
         Box::new(|v| {

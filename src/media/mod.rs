@@ -412,8 +412,7 @@ impl Sender {
         mix: &gst::Element,
     ) -> Result<Sender, glib::BoolError> {
         let pipeline = gst::Pipeline::with_name("media");
-        // One timeline with the other pipelines (ARCHITECTURE.md).
-        pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+        crate::control::motors::on_timeline(&pipeline);
 
         // Camera, split to the IPC socket and WebRTC.
         let (camera, camera_caps) = if mock {

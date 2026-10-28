@@ -47,8 +47,7 @@ pub fn latest() -> Option<Doa> {
 /// before gst::deinit.
 pub fn start() -> Option<gst::Pipeline> {
     let pipeline = gst::Pipeline::with_name("doa");
-    // One timeline with the other pipelines (ARCHITECTURE.md).
-    pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+    crate::control::motors::on_timeline(&pipeline);
     let src = make("reachydoasrc", "xvf3800");
     // reachyfacetrack times speech runs (400 ms) on these readings.
     src.set_property("rate", 20u32);

@@ -55,6 +55,18 @@ pub struct Motors {
     sound: RefCell<Option<gst::Pipeline>>,
 }
 
+/// One timeline (ARCHITECTURE.md): the system clock and the daemon's base
+/// time, so running times agree across pipelines, and a timestamp crossing
+/// an inter link means the same on both sides.
+pub fn on_timeline(pipeline: &gst::Pipeline) {
+    static BASE: std::sync::OnceLock<gst::ClockTime> = std::sync::OnceLock::new();
+    let clock = gst::SystemClock::obtain();
+    let base = *BASE.get_or_init(|| clock.time());
+    pipeline.use_clock(Some(&clock));
+    pipeline.set_start_time(gst::ClockTime::NONE);
+    pipeline.set_base_time(base);
+}
+
 pub fn make(factory: &str, name: &str) -> gst::Element {
     gst::ElementFactory::make(factory)
         .name(name)
@@ -129,8 +141,7 @@ impl Motors {
         sink.set_property_from_str("mode", "disabled");
 
         let pipeline = gst::Pipeline::with_name("motor");
-        // Every pipeline runs on the system clock: one timeline (ARCHITECTURE.md).
-        pipeline.use_clock(Some(&gst::SystemClock::obtain()));
+        on_timeline(&pipeline);
         pipeline
             .add_many([
                 &positions,
