@@ -219,9 +219,18 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   `uri=ws://127.0.0.1:8443`; the stock signaller doesn't reconnect, so when
   the server goes away the daemon runs camera socket only, polls the port
   every 2 s and rebuilds WebRTC once it answers (`src/media/mod.rs`,
-  `signalling_lost`). Session policy (one session, ghost takeover, app
-  lock, busy for the idle reset) stays daemon state: the server asks the
-  daemon before starting a session (loopback contract, after the spike). Why
+  `signalling_lost`). Session gate (decided 2026-10-28): central already
+  gates concurrency (another consumer gets `robot_busy`, the same consumer
+  re-dialing gets its old session replaced), so the robot's gate is the
+  relay's safety net for sessions central forgot. The server applies it, the
+  daemon only reports facts: `GET /internal/sessions` (loopback callers
+  only) answers `{peer: {live, age_s}}` per webrtcsink consumer, `live` =
+  RTCP or a data-channel message from the client within 12 s and no RTCP
+  BYE (`src/media/channel.rs`). The server refuses a second remote session
+  (`robot_busy_local`) unless every running one is a ghost (settled 10 s,
+  not live), which it ends (`superseded`); it keeps a session central drops
+  without a reason while its link is live. No answer from the daemon: no
+  ghosts. The app lock joins that answer with the sidecar. Why
   (vs a composite signaller in the daemon): no static webrtc plugin nor tokio
   in the daemon, the robot stays on central across daemon restarts, and
   other producers (an app's own stream) can register, as on Reachy 2
@@ -842,7 +851,11 @@ buffers while a LAN Python SDK session got 677 frames, at once. Server
 killed mid-run: the camera socket kept streaming, WebRTC came back with the
 server (1,861 buffers and 539 frames after). The robot's webrtcsink (1.29)
 announces protocol v1.1, which the 0.15 server ignores with a warning; the
-data channel through central and the JS SDK itself are still to test. Then: session gate, app lock (its
+JS SDK through central passes the same steps on both daemons (connect,
+version/name/IMU, get_state, pose channel, video, wake_up, goto_sleep),
+except `rpcCall`, which waits for the sidecar. Session gate done
+(2026-10-28): a killed client's link reads idle 13 s later, and central's
+reasonless drop then ends it. Then: app lock (its
 release becomes the idle reset's trigger), token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
 RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback

@@ -164,6 +164,17 @@ pub fn install(server: &soup::Server) {
         if !is_trusted_host(hosts.first().and_then(|h| hostname(h)).as_deref()) {
             return deny(msg, 400, "Untrusted Host header");
         }
+        // The robot's own processes (signalling server, sidecar) only.
+        let internal = msg
+            .uri()
+            .is_some_and(|u| u.path().starts_with("/internal/"));
+        let loopback = msg.remote_host().is_some_and(|h| {
+            h.parse::<IpAddr>()
+                .is_ok_and(|ip| ip.to_canonical().is_loopback())
+        });
+        if internal && !loopback {
+            return deny(msg, 403, "Forbidden");
+        }
         let method = msg.method().unwrap_or_default();
         let websocket = headers
             .one("Upgrade")

@@ -7,11 +7,17 @@
 //! label routing takes the last channel it's handed for its commands.
 //!
 //! webrtcsink calls in on its threads; the peers live on the main loop.
+//!
+//! Each peer's link liveness (media_server.session_idle_seconds) goes to the
+//! signalling server's session gate over `GET /internal/sessions`: a ghost
+//! (its client vanished) gives way to a new session, a live one keeps the
+//! robot.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use gst::prelude::*;
 use gst_webrtc::WebRTCDataChannel;
@@ -27,12 +33,28 @@ const POSE_INTERVAL: Duration = Duration::from_millis(33);
 const MAX_MESSAGE_BYTES: usize = 60_000;
 /// webrtc_utils.DATA_CHANNEL_CHUNK_CHARS.
 const CHUNK_CHARS: usize = 4096;
+/// central_signaling_relay.SESSION_LINK_IDLE_S: quieter than this, the
+/// client is gone.
+const LINK_IDLE: Duration = Duration::from_secs(12);
+
+/// The client's last sign of life (its RTCP, a data-channel message);
+/// None once it sent an RTCP BYE: it hung up.
+type Seen = Arc<Mutex<Option<Instant>>>;
+
+fn alive(seen: &Seen) {
+    let mut s = seen.lock().unwrap();
+    if s.is_some() {
+        *s = Some(Instant::now());
+    }
+}
 
 struct Peer {
     webrtcbin: gst::Element,
     data: WebRTCDataChannel,
     pose: Option<WebRTCDataChannel>,
     subscribed: bool,
+    since: Instant,
+    seen: Seen,
 }
 
 thread_local! {
@@ -89,8 +111,28 @@ pub fn added(peer: &str, webrtcbin: &gst::Element) {
     else {
         return eprintln!("media: no data channel for {peer}");
     };
-    let id = peer.to_owned();
+    let seen: Seen = Arc::new(Mutex::new(Some(Instant::now())));
+    match webrtcbin
+        .downcast_ref::<gst::Bin>()
+        .and_then(|b| b.by_name("rtpbin"))
+    {
+        Some(rtpbin) => {
+            let s = seen.clone();
+            rtpbin.connect("on-ssrc-active", false, move |_| {
+                alive(&s);
+                None
+            });
+            let s = seen.clone();
+            rtpbin.connect("on-bye-ssrc", false, move |_| {
+                *s.lock().unwrap() = None;
+                None
+            });
+        }
+        None => eprintln!("media: no rtpbin for {peer}, only its messages show it alive"),
+    }
+    let (id, s) = (peer.to_owned(), seen.clone());
     data.connect_on_message_string(move |channel, text| {
+        alive(&s);
         let (peer, channel, text) = (id.clone(), channel.clone(), text.map(str::to_owned));
         if let Some(text) = text {
             glib::MainContext::default().invoke(move || on_message(&peer, channel, text));
@@ -103,6 +145,8 @@ pub fn added(peer: &str, webrtcbin: &gst::Element) {
             data,
             pose: None,
             subscribed: false,
+            since: Instant::now(),
+            seen,
         };
         PEERS.with_borrow_mut(|peers| peers.insert(peer, p));
         crate::control::idle::client_joined();
@@ -139,6 +183,28 @@ fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {
     };
     let reply = Rc::new(move |v: serde_json::Value| send(&channel, &v.to_string()));
     crate::api::sdk::handle(&motors, &media, text.as_bytes(), Some(peer), reply);
+}
+
+/// `{peer: {live, age_s}}` for each consumer, to reachy-mini-signalling's
+/// session gate. Loopback only (the guard): it names the sessions.
+pub fn register(server: &soup::Server) {
+    crate::api::rest::route(server, "GET", "/internal/sessions", |msg, _| {
+        let links: serde_json::Map<String, serde_json::Value> = PEERS.with_borrow(|peers| {
+            peers
+                .iter()
+                .map(|(id, p)| {
+                    let live = p
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .is_some_and(|t| t.elapsed() < LINK_IDLE);
+                    let age = p.since.elapsed().as_secs_f64();
+                    (id.clone(), json!({"live": live, "age_s": age}))
+                })
+                .collect()
+        });
+        crate::api::rest::reply(msg, 200, &links);
+    });
 }
 
 /// subscribe_pose / unsubscribe_pose. The pose channel stays open once

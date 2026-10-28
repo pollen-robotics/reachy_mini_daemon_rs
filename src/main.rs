@@ -146,6 +146,7 @@ fn main() {
     sounds::register(&server, motors.clone(), media.clone());
     volume::register(&server, motors.clone());
     logs::register(&server);
+    channel::register(&server);
     volume::init();
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
