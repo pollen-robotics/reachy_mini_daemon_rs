@@ -252,9 +252,14 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   sessions run, ends them with `local_app_started` (Python awaited the
   teardown before spawning the app; here it lands within a second). A
   running app counts as a client, so the idle reset follows its exit.
-  `/internal/*` answers loopback callers only (the guard). HF token: read the same credential store Python
-  writes, watch it with `gio::FileMonitor`, refresh through a loopback sidecar
-  route; OAuth stays Python. TURN: `REACHY_TURN_URL` with the fastrtc default
+  `/internal/*` answers loopback callers only (the guard). HF token
+  (2026-10-28): both processes read only the credential store hf_auth
+  writes (no store is signed out, an expired token is none), as
+  `get_hf_token`. The daemon watches it (`gio::FileMonitor` on its
+  directory, Python replaces the file) and fetches TURN credentials again at
+  once; the signalling server rereads it each second and reconnects to
+  central when it changes, so a sign-out takes the robot off central. Still
+  Python's, in the sidecar: OAuth and refreshing a device-code login. TURN: `REACHY_TURN_URL` with the fastrtc default
   (its `turn.fastrtc.org` DNS is dead; the Pollen Space in
   `spaces/reachy-mini-turn` is the replacement).
 
@@ -876,9 +881,13 @@ a Wireless with the JS SDK through central: `apps.status`,
 (its session kept, video flowing), `apps.stop`; a REST `start-app` from
 the LAN then evicted a fresh session, the SDK showing "a local Python app
 started" 0.9 s later; the idle reset followed each app exit, and the
-sidecar exits with the daemon. Then: token store watch (the signalling
-server rereads the token only when it reconnects); `launcher.sh` and unit
-swap with rollback
+sidecar exits with the daemon. The conversation app's own JSON-RPC through
+the sidecar: `conversation.status` answered, and 167 level, 25 activity, 3
+turn, 1 transcript notifications reached the JS client in 10 s. Token
+watch done: a signed-out store took the robot off central (the server
+left at once, central dropped it within its lease) and TURN noticed; the
+store restored, both were back within a second. Then: `launcher.sh` and
+unit swap with rollback
 (`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).
 Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,
 `rpcCall('apps.status')`, `robot_busy`), conversation app end to end, desktop

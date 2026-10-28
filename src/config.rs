@@ -71,7 +71,7 @@ pub fn hub_cache() -> PathBuf {
 }
 
 /// hf_auth's credential store, beside huggingface_hub's token file.
-fn hf_store_path() -> PathBuf {
+pub fn hf_store_path() -> PathBuf {
     std::env::var_os("HF_TOKEN_PATH")
         .map(PathBuf::from)
         .unwrap_or_else(|| hf_home().join("token"))

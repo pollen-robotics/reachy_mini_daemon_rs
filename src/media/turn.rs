@@ -4,13 +4,16 @@
 //! short-lived Cloudflare credentials from HF's TURN proxy, paid for with the
 //! robot's HF token, so a client behind a strict NAT can still reach the
 //! robot. Fetched on the main loop at half their TTL; consumer-added only
-//! reads the last set, so a slow proxy never delays an offer.
+//! reads the last set, so a slow proxy never delays an offer. A sign-in or
+//! sign-out (the credential store rewritten) fetches again at once.
 
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use glib::translate::IntoGlib;
 use serde::Deserialize;
+use soup::gio;
 use soup::prelude::*;
 
 /// What webrtcbin's add-turn-server takes, `turn(s)://user:pass@host:port`.
@@ -21,6 +24,11 @@ const DEFAULT_URL: &str = "https://fastrtc-turn-service.hf.space/credentials";
 const DEFAULT_TTL: u64 = 600;
 /// A daemon that boots offline shouldn't wait out a whole period.
 const RETRY: Duration = Duration::from_secs(30);
+
+thread_local! {
+    /// Cuts the wait for the next fetch short.
+    static WAKE: RefCell<Option<gio::Cancellable>> = const { RefCell::new(None) };
+}
 
 /// The TURN URIs last fetched, empty if none yet. Any thread.
 pub fn uris() -> Vec<String> {
@@ -167,15 +175,41 @@ pub fn start() {
         .ok()
         .and_then(|t| t.parse().ok())
         .unwrap_or(DEFAULT_TTL);
+    let monitor = watch_store();
     glib::MainContext::default().spawn_local(async move {
+        let _monitor = monitor;
         let session = soup::Session::new();
         session.set_timeout(10);
         let mut warned = false;
         loop {
+            // Armed before the fetch: a change during it fetches again.
+            let wake = gio::Cancellable::new();
+            WAKE.set(Some(wake.clone()));
             let wait = refresh(&session, &url, ttl, &mut warned).await;
-            glib::timeout_future(wait).await;
+            let _ = gio::CancellableFuture::new(glib::timeout_future(wait), wake).await;
         }
     });
+}
+
+/// Wakes the fetch loop when hf_auth writes its credential store. Python
+/// replaces the file, so the directory is watched, moves included.
+fn watch_store() -> Option<gio::FileMonitor> {
+    let store = crate::config::hf_store_path();
+    let name = store.file_name()?.to_owned();
+    let dir = gio::File::for_path(store.parent()?);
+    let monitor = dir
+        .monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE)
+        .inspect_err(|e| eprintln!("turn: not watching the HF credentials: {e}"))
+        .ok()?;
+    monitor.connect_changed(move |_, file, other, _| {
+        let ours = |f: &gio::File| f.basename().is_some_and(|b| b.as_os_str() == name);
+        if (ours(file) || other.is_some_and(ours))
+            && let Some(wake) = WAKE.take()
+        {
+            wake.cancel();
+        }
+    });
+    Some(monitor)
 }
 
 /// consumer-added: the relays, before the offer is made.
