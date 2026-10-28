@@ -230,13 +230,22 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   (`robot_busy_local`) unless every running one is a ghost (settled 10 s,
   not live), which it ends (`superseded`); it keeps a session central drops
   without a reason while its link is live. No answer from the daemon: no
-  ghosts. The app lock joins that answer with the sidecar. Why
+  ghosts. Why
   (vs a composite signaller in the daemon): no static webrtc plugin nor tokio
   in the daemon, the robot stays on central across daemon restarts, and
   other producers (an app's own stream) can register, as on Reachy 2
   (`docker_webrtc`). For now it's started by hand; its systemd unit and the
-  OS image come later, separately. `RobotAppLock` lives in Rust with a loopback `/internal/app-lock/*` for the
-  sidecar's `AppManager`. HF token: read the same credential store Python
+  OS image come later, separately. App lock (`src/api/app_lock.rs`,
+  2026-10-28): RobotAppLock's state lives in the daemon, the local app's
+  name plus, per central peer, whether it holds the slot (admitted while no
+  app ran). The sidecar's `AppManager` takes and gives back the slot over
+  `/internal/app-lock/{acquire,release}` (modes try, evict, keep: Python's
+  three acquire methods). Evicting marks the holders `evicted` in
+  `/internal/sessions`; the server, polling it each second while central
+  sessions run, ends them with `local_app_started` (Python awaited the
+  teardown before spawning the app; here it lands within a second). A
+  running app counts as a client, so the idle reset follows its exit.
+  `/internal/*` answers loopback callers only (the guard). HF token: read the same credential store Python
   writes, watch it with `gio::FileMonitor`, refresh through a loopback sidecar
   route; OAuth stays Python. TURN: `REACHY_TURN_URL` with the fastrtc default
   (its `turn.fastrtc.org` DNS is dead; the Pollen Space in
@@ -855,8 +864,7 @@ JS SDK through central passes the same steps on both daemons (connect,
 version/name/IMU, get_state, pose channel, video, wake_up, goto_sleep),
 except `rpcCall`, which waits for the sidecar. Session gate done
 (2026-10-28): a killed client's link reads idle 13 s later, and central's
-reasonless drop then ends it. Then: app lock (its
-release becomes the idle reset's trigger), token store watch; Python `--sidecar` flag +
+reasonless drop then ends it. App lock done (2026-10-28). Then: token store watch; Python `--sidecar` flag +
 `RemoteRobotAppLock` + `/internal/rpc` (the only Python changes); Rust proxy +
 RPC bridge + sidecar spawn; `launcher.sh` and unit swap with rollback
 (`reachy-mini-daemon-py.service` kept disabled; BLE/GPIO units untouched).

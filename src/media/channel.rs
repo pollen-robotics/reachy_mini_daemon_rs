@@ -55,6 +55,11 @@ struct Peer {
     subscribed: bool,
     since: Instant,
     seen: Seen,
+    /// A remote session holding the app slot (app_lock): admitted through
+    /// central while no local app ran.
+    holds: bool,
+    /// A local app took the slot from it: the signalling server ends it.
+    evicted: bool,
 }
 
 thread_local! {
@@ -147,10 +152,26 @@ pub fn added(peer: &str, webrtcbin: &gst::Element) {
             subscribed: false,
             since: Instant::now(),
             seen,
+            holds: peer.starts_with("central:") && !crate::api::app_lock::held(),
+            evicted: false,
         };
         PEERS.with_borrow_mut(|peers| peers.insert(peer, p));
         crate::control::idle::client_joined();
     });
+}
+
+/// A remote session holds the app slot.
+pub fn remote_holds() -> bool {
+    PEERS.with_borrow(|peers| peers.values().any(|p| p.holds))
+}
+
+/// A local app takes the slot: the holders lose it, and are ended if `evict`.
+pub fn release_holders(evict: bool) {
+    PEERS.with_borrow_mut(|peers| {
+        for p in peers.values_mut().filter(|p| p.holds) {
+            (p.holds, p.evicted) = (false, evict);
+        }
+    })
 }
 
 /// To every peer's data channel (broadcast_to_all_clients' WebRTC half).
@@ -185,8 +206,8 @@ fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {
     crate::api::sdk::handle(&motors, &media, text.as_bytes(), Some(peer), reply);
 }
 
-/// `{peer: {live, age_s}}` for each consumer, to reachy-mini-signalling's
-/// session gate. Loopback only (the guard): it names the sessions.
+/// `{peer: {live, age_s, evicted}}` for each consumer, to
+/// reachy-mini-signalling's session gate, which ends evicted sessions.
 pub fn register(server: &soup::Server) {
     crate::api::rest::route(server, "GET", "/internal/sessions", |msg, _| {
         let links: serde_json::Map<String, serde_json::Value> = PEERS.with_borrow(|peers| {
@@ -199,7 +220,11 @@ pub fn register(server: &soup::Server) {
                         .unwrap()
                         .is_some_and(|t| t.elapsed() < LINK_IDLE);
                     let age = p.since.elapsed().as_secs_f64();
-                    (id.clone(), json!({"live": live, "age_s": age}))
+                    let evicted = p.evicted;
+                    (
+                        id.clone(),
+                        json!({"live": live, "age_s": age, "evicted": evicted}),
+                    )
                 })
                 .collect()
         });

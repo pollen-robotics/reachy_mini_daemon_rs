@@ -3,6 +3,7 @@
 //! The API around the pipelines: `/ws/sdk`, the REST routes, the data
 //! channel's commands and their wire contract.
 
+pub mod app_lock;
 pub mod guard;
 pub mod logs;
 pub mod protocol;

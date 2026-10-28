@@ -22,7 +22,7 @@ use std::time::Duration;
 use gst::prelude::*;
 use soup::prelude::*;
 
-use api::{guard, logs, protocol, rest, sdk, sounds, volume};
+use api::{app_lock, guard, logs, protocol, rest, sdk, sounds, volume};
 use control::{hub, idle, imu, motors, moves};
 use media::{channel, speaker, tracking, turn};
 
@@ -147,6 +147,7 @@ fn main() {
     volume::register(&server, motors.clone());
     logs::register(&server);
     channel::register(&server);
+    app_lock::register(&server);
     volume::init();
     server
         .listen_all(a.port.into(), soup::ServerListenOptions::empty())
