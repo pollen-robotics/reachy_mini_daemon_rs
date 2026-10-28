@@ -19,6 +19,7 @@ use crate::api::protocol::{DaemonStatus, MotorControlMode};
 use crate::api::sdk;
 use crate::control::imu::ImuData;
 use crate::control::motors::Motors;
+use crate::media::doa::Doa;
 
 #[derive(OpenApi)]
 #[openapi(
@@ -121,9 +122,8 @@ struct FullState {
     timestamp: Option<String>,
     /// Placo only: always null here.
     passive_joints: Option<Vec<f64>>,
-    /// Not read yet (phase 5): always null.
-    #[schema(value_type = Option<Object>)]
-    doa: Option<()>,
+    /// With `with_doa`, null without a mic array.
+    doa: Option<Doa>,
     /// With `with_imu`, null without an IMU.
     imu: Option<ImuData>,
 }
@@ -147,6 +147,8 @@ struct FullStateQuery {
     use_pose_matrix: bool,
     #[param(default = false)]
     with_imu: bool,
+    #[param(default = false)]
+    with_doa: bool,
 }
 
 impl FullStateQuery {
@@ -164,6 +166,7 @@ impl FullStateQuery {
             with_antenna_positions: flag("with_antenna_positions", true),
             use_pose_matrix: flag("use_pose_matrix", false),
             with_imu: flag("with_imu", false),
+            with_doa: flag("with_doa", false),
         }
     }
 }
@@ -358,6 +361,7 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
             .map(|t| t.to_string())
             .ok(),
         imu: q.with_imu.then(crate::control::imu::latest).flatten(),
+        doa: q.with_doa.then(crate::media::doa::latest).flatten(),
         ..Default::default()
     };
     if !joints.is_empty() && !pose.is_empty() {
@@ -378,10 +382,11 @@ fn get_imu() -> Option<ImuData> {
     crate::control::imu::latest()
 }
 
-/// The microphone array's direction of arrival; null until read (phase 5).
-#[utoipa::path(get, path = "/api/state/doa", responses((status = 200, body = Option<Object>)))]
-fn get_doa() -> Option<()> {
-    None
+/// The microphone array's direction of arrival, null without one (or
+/// until the poller's first reading, 100 ms after the first ask).
+#[utoipa::path(get, path = "/api/state/doa", responses((status = 200, body = Option<Doa>)))]
+fn get_doa() -> Option<Doa> {
+    crate::media::doa::latest()
 }
 
 /// FastAPI's /docs page: Swagger UI from the CDN, on our spec.

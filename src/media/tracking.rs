@@ -8,6 +8,7 @@
 //! camera src_0 (ISP, 320x180 YUY2) ! queue ! valve ! videorate 10 fps ! v4l2convert ! RGB
 //!   ! queue ! onnxinference (YuNet) ! yunettensordec ! reachyfacetrack ! intersink -> motor pipeline: intersrc ! reachymix.aim
 //! appsrc (measured pose, from the motor pipeline's pose tap) -> reachyfacetrack.pose
+//! intersrc "doa" (doa.rs) ! valve -> reachyfacetrack.sound: speech leads the head until a face is seen
 //! ```
 //!
 //! Closed, the valve drops frames before any work: tracking costs nothing
@@ -45,6 +46,8 @@ static POSE: Mutex<Option<gst_app::AppSrc>> = Mutex::new(None);
 #[derive(Clone)]
 struct Branch {
     valve: gst::Element,
+    /// The direction of arrival into reachyfacetrack, open while tracking.
+    sound: gst::Element,
     mix: gst::Element,
 }
 
@@ -181,6 +184,10 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
         make("yunettensordec", "faces"),
     ];
     let track = make("reachyfacetrack", "track");
+    let doa = make("intersrc", "doa");
+    doa.set_property("producer-name", crate::media::doa::DOA);
+    let sound = make("valve", "sound_gate");
+    sound.set_property("drop", true);
     let aim = make("intersink", "aim");
     aim.set_property("producer-name", AIM);
     // Applied on arrival, as the tick samples it.
@@ -199,10 +206,12 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
 
     let bin = gst::Bin::with_name("tracking");
     bin.add_many(&video)?;
-    bin.add_many([&track, &aim, pose.upcast_ref()])?;
+    bin.add_many([&track, &aim, pose.upcast_ref(), &doa, &sound])?;
     gst::Element::link_many(&video)?;
     video[6].link_pads(Some("src"), &track, Some("sink"))?;
     pose.link_pads(Some("src"), &track, Some("pose"))?;
+    doa.link(&sound)?;
+    sound.link_pads(Some("src"), &track, Some("sound"))?;
     track.link(&aim)?;
     bin.add_pad(&gst::GhostPad::with_target(
         &valve.static_pad("sink").unwrap(),
@@ -210,6 +219,7 @@ pub fn build(mock: bool, mix: &gst::Element) -> Result<gst::Bin, glib::BoolError
     *POSE.lock().unwrap() = Some(pose);
     BRANCH.set(Some(Branch {
         valve,
+        sound,
         mix: mix.clone(),
     }));
     Ok(bin)
@@ -232,6 +242,7 @@ pub fn set(enabled: bool, weight: f64) -> bool {
         // its last aim: cleared after the flush, which stops those ticks.
         b.mix
             .set_property("tracking-aim", gst::Array::new(std::iter::empty::<f64>()));
+        b.sound.set_property("drop", false);
         ACTIVE.set(true);
         eprintln!("tracking: on, weight {weight}");
     }
@@ -247,6 +258,7 @@ fn close(b: &Branch) {
     b.mix
         .set_property("tracking-aim", gst::Array::new(std::iter::empty::<f64>()));
     FACE.set(no_face());
+    b.sound.set_property("drop", true);
     if ACTIVE.replace(false) {
         eprintln!("tracking: off");
     }

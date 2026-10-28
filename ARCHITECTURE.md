@@ -902,8 +902,20 @@ Compat: TS harness through central (`subscribePose`, `wakeUp`, uploads,
 app tour over the Firefox harness, A/B checklist vs the Python daemon.
 
 ### Phase 5: strangle the sidecar
-DoA + audio config (`rusb`), startup-app
-antenna watcher, Rust binary update channel, then apps/HF OAuth last
+DoA done, moved up (2026-10-28): its own pipeline (`src/media/doa.rs`),
+`reachydoasrc ! tee`, at 10 Hz on the shared clock. reachydoasrc (gst)
+reads `DOA_VALUE_RADIANS` with a usbfs control transfer (an `ioctl`, no
+libusb or `rusb`); one branch ends in an appsink for `/api/state/doa`,
+`with_doa` and the state's `doa`, the other in `intersink "doa"`, which the
+tracking bin takes as `intersrc ! valve ! reachyfacetrack.sound`, the valve
+open while tracking. There, speech leads the head: a level look toward the
+voice (the angle is in the head's frame, as reachy_mini's `sound_doa.py`
+reads it, placed with the measured head pose at the reading's time) while
+no face has been seen for a second, a face always winning; the head
+recenters 2 s after the last face or sound. Python has no such lead, and
+polls only while asked; this reads all the time (ten small control reads
+a second). Audio config still
+to port; startup-app antenna watcher, Rust binary update channel, then apps/HF OAuth last
 (`reachywobble` moved to phase 3).
 Lite and desktop OS after that.
 

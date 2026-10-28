@@ -155,6 +155,7 @@ fn main() {
         .unwrap_or_else(|e| panic!("listen on :{}: {e}", a.port));
     turn::start();
     let imu = wireless.then(imu::start).flatten();
+    let doa = wireless.then(media::doa::start).flatten();
     hub::start_updates();
     // No avahi (a laptop container) only costs discovery.
     let _mdns = mdns::publish(a.port, wireless)
@@ -203,6 +204,9 @@ fn main() {
     // gst::deinit waits for every pipeline: a playing one would hang it.
     motors.speaker.stop();
     media.stop();
+    if let Some(doa) = doa {
+        let _ = doa.set_state(gst::State::Null);
+    }
     if let Some(imu) = imu {
         let _ = imu.set_state(gst::State::Null);
     }

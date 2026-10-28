@@ -164,7 +164,7 @@ pub fn state(motors: &Motors) -> Value {
         "is_recording": motors.recorder.recording(),
         "is_move_running": motors.busy(),
         "face_target": crate::media::tracking::face(),
-        "doa": null,
+        "doa": crate::media::doa::latest(),
         "imu": crate::control::imu::latest_json(),
     })
 }

@@ -15,6 +15,7 @@
 //! test sources stand in for the camera and the mic.
 
 pub mod channel;
+pub mod doa;
 pub mod speaker;
 pub mod tracking;
 pub mod turn;
