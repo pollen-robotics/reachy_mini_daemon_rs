@@ -104,6 +104,13 @@ const SIGINT: i32 = 2;
 const SIGKILL: i32 = 9;
 const SIGTERM: i32 = 15;
 
+/// In a child between fork and exec (async-signal-safe): SIGTERM when the
+/// daemon dies, however it dies, so nothing it spawned outlives it.
+pub fn die_with_daemon() {
+    // SAFETY: prctl with integer arguments, on the calling process.
+    unsafe { prctl(PR_SET_PDEATHSIG, SIGTERM) };
+}
+
 /// Main loop, at startup.
 pub fn init(motors: &Rc<Motors>) {
     MOTORS.set(Some(motors.clone()));
@@ -225,11 +232,11 @@ fn start(name: &str, mode: Mode) -> Result<App, StartError> {
             launcher.unsetenv(&key);
         }
     }
-    // SAFETY: async-signal-safe calls between fork and exec. The app dies
-    // with the daemon, and its group can be killed whole.
-    launcher.set_child_setup(|| unsafe {
-        prctl(PR_SET_PDEATHSIG, SIGTERM);
-        setpgid(0, 0);
+    // The app dies with the daemon, and its group can be killed whole.
+    launcher.set_child_setup(|| {
+        die_with_daemon();
+        // SAFETY: async-signal-safe, on the calling process.
+        unsafe { setpgid(0, 0) };
     });
     let python = venv.join("bin/python");
     let argv = [

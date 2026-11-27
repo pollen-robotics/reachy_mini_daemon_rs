@@ -70,7 +70,6 @@ pub fn start(server: &soup::Server) {
 }
 
 /// The daemon is quitting: SIGTERM.
-// shortcut: a daemon killed outright leaves it running, still on :8001.
 pub fn stop() {
     STOPPING.set(true);
     if let Some(p) = PROCESS.take() {
@@ -83,7 +82,10 @@ fn spawn(argv: Vec<String>) {
         return;
     }
     let args: Vec<&OsStr> = argv.iter().map(OsStr::new).collect();
-    let process = match gio::Subprocess::newv(&args, gio::SubprocessFlags::NONE) {
+    let launcher = gio::SubprocessLauncher::new(gio::SubprocessFlags::NONE);
+    // A daemon killed outright takes it along, freeing :8001 for the next.
+    launcher.set_child_setup(crate::api::apps::die_with_daemon);
+    let process = match launcher.spawn(&args) {
         Ok(p) => p,
         Err(e) => return eprintln!("sidecar: {e}"),
     };
