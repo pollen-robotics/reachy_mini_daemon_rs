@@ -283,7 +283,7 @@ fn start_daemon(msg: &soup::ServerMessage, motors: &Rc<Motors>, wake_up: bool) {
 #[utoipa::path(post, path = "/api/daemon/stop", params(("goto_sleep" = bool, Query)), responses((status = 200, body = Job)))]
 fn stop_daemon(motors: &Rc<Motors>, goto_sleep: bool) -> Job {
     if goto_sleep {
-        // The idle reset's: waits out a running move, ends limp.
+        // The idle reset's: stops a running move, ends limp.
         sdk::set_daemon_state("stopping");
         crate::control::idle::reset_to_sleep(motors, || {
             if sdk::daemon_state() == "stopping" {

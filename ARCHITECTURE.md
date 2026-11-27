@@ -848,10 +848,14 @@ with its idle reset (reset_to_sleep once its app lock frees) and its stop
 `/ws/sdk` client and data-channel peer are gone, after Python's 1.5 s
 grace (a reconnect cancels it, a new client cuts a reset under way), and
 at SIGINT/SIGTERM before quitting (at most 10 s). The reset is Python's:
-nothing if already limp at the sleep pose (10 magic-mm), else torque on
-(pinned) and the daemon's goto_sleep, which glides there and ends limp. On
+nothing if already limp at the sleep pose (10 magic-mm), else the running
+move stopped (up to 2 s for it to end) and wobbling, speech offsets and
+tracking off (Python's stop_running_move + _quiesce_aim_sources, #1513 and
+#1488), torque on (pinned) and the daemon's goto_sleep, which glides there
+and ends limp. An app's stop does the same before its lift to init. On
 a Wireless: `tests/compat/idle_reset.py` (the SDK's goto_sleep then
-leaving ends limp; a reconnect within 0.5 s keeps the head up) and an exit
+leaving ends limp; a reconnect within 0.5 s keeps the head up; a 15 s
+goto left running is cut, asleep 4 s later on the mock bus) and an exit
 with the head up ends limp at the sleep pose. Shortcut: the trigger is
 "no client" until phase 4's app lock, which is Python's trigger.
 

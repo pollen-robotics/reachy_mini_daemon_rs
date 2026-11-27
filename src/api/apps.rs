@@ -370,7 +370,7 @@ async fn stop() -> Result<(), String> {
             late.remove();
         }
     }
-    back_to_init();
+    back_to_init().await;
     CURRENT.with_borrow_mut(|c| {
         if c.as_ref().is_some_and(|a| a.process == app.process) {
             *c = None;
@@ -379,28 +379,40 @@ async fn stop() -> Result<(), String> {
     Ok(())
 }
 
-/// stop_current_app's return to zero.
-fn back_to_init() {
+/// stop_current_app's reset_to_init: what the app left running stopped, then
+/// back to the init pose.
+async fn back_to_init() {
     let Some(m) = MOTORS.with_borrow(Clone::clone) else {
         return;
     };
+    crate::control::idle::quiesce(&m).await;
     let (_, pose) = m.measured();
     if pose.len() >= 16 && magic_distance(&pose, &SLEEP_HEAD_POSE) <= AT_SLEEP {
         m.set_torque(false, None);
         return eprintln!("apps: robot asleep, left limp");
     }
     m.set_torque(true, None);
+    // wake_up's scaling: a short lift when close, never a crawl from far.
+    let far = if pose.len() >= 16 {
+        magic_distance(&pose, &IDENTITY)
+    } else {
+        0.0
+    };
     let init = GotoTask {
         head: Some(IDENTITY.to_vec()),
         antennas: Some(INIT_ANTENNAS.to_vec()),
-        duration: 1.0,
+        duration: (far * 20.0 / 1000.0).clamp(0.3, 1.5),
         method: Interpolation::MinJerk,
         body_yaw: None,
     };
     crate::control::moves::play(
         &m,
         crate::control::moves::Move::Goto(&init),
-        Box::new(|_, _| ()),
+        Box::new(|_, err| {
+            if let Some(e) = err {
+                eprintln!("apps: no return to init: {e}");
+            }
+        }),
     );
 }
 

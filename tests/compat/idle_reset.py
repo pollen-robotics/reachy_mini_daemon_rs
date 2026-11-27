@@ -8,7 +8,9 @@ to sleep and turns the motors off (Python's idle reset). Two cases:
   reconnect: a client wakes the head while a bare /ws/sdk connection holds
              the robot; that one closes and another opens 0.5 s later
              (inside the 1.5 s grace): no reset, the head stays up and
-             powered; once that one closes too, the reset happens. Bare
+             powered; once that one closes too, the reset happens.
+  mid-move:  a bare connection starts a 15 s goto and leaves: the reset
+             stops it and sleeps well before it would have ended. Bare
              connections for the timing: an SDK client takes seconds to
              leave (a no_media client hands the camera back).
 
@@ -92,4 +94,16 @@ took = until_asleep()
 print(f"reconnect: 4 s after a reconnect within 0.5 s {held[0]} at {held[1]:.0f} deg; asleep {took} s after it left")
 assert held[0] == "enabled" and held[1] < 15, "a reconnect inside the grace didn't cancel the reset"
 assert took is not None, "no reset once the second client left too"
+
+# mid-move
+holder = bare()
+with client() as mini:
+    awake(mini)
+head = create_head_pose(z=0.01, mm=False).flatten().tolist()
+holder.send(json.dumps({"type": "goto_target", "head": head, "duration": 15.0}))
+time.sleep(0.5)
+holder.close()
+took = until_asleep()
+print(f"mid-move: asleep {took} s after leaving a 15 s goto running")
+assert took is not None, "the reset waited for the move left running"
 print("OK")

@@ -45,20 +45,42 @@ fn already_idle(m: &Motors) -> bool {
         && magic_distance(&pose, &SLEEP_HEAD_POSE) <= AT_SLEEP
 }
 
-/// reset_to_sleep: torque on (pinned, nothing snaps), then goto_sleep, which
-/// glides to its first frame and ends limp. Waits for a running move first.
+/// stop_running_move + _quiesce_aim_sources: a move left running (an app
+/// stopped mid-goto, an upload outliving its phone) would hold off the reset's
+/// own, and wobbling, speech offsets or tracking would fight it. Main loop.
+pub async fn quiesce(m: &Motors) {
+    m.stop();
+    for _ in 0..20 {
+        if !m.busy() {
+            break;
+        }
+        glib::timeout_future(Duration::from_millis(100)).await;
+    }
+    m.set_wobbling(false);
+    crate::media::tracking::set(false, 0.0);
+}
+
+/// reset_to_sleep: the running move stopped, torque on (pinned, nothing
+/// snaps), then goto_sleep, which glides to its first frame and ends limp.
 /// `done` runs once over. Main loop.
 pub fn reset_to_sleep(m: &Rc<Motors>, done: impl FnOnce() + 'static) {
     if already_idle(m) {
         return done();
     }
-    if m.busy() {
-        let m = m.clone();
-        glib::timeout_add_local_once(Duration::from_millis(100), move || reset_to_sleep(&m, done));
-        return;
-    }
-    m.set_torque(true, None);
     RESETTING.set(true);
+    let m = m.clone();
+    glib::MainContext::default().spawn_local(async move {
+        quiesce(&m).await;
+        // A client joined meanwhile: it drives the robot now.
+        if !RESETTING.get() {
+            return done();
+        }
+        sleep(&m, done);
+    });
+}
+
+fn sleep(m: &Rc<Motors>, done: impl FnOnce() + 'static) {
+    m.set_torque(true, None);
     moves::play(
         m,
         moves::goto_sleep(m),
@@ -78,7 +100,7 @@ pub fn client_joined() {
     if let Some(id) = PENDING.take() {
         id.remove();
     }
-    if RESETTING.get()
+    if RESETTING.replace(false)
         && let Some(m) = MOTORS.with_borrow(Clone::clone)
     {
         m.stop();

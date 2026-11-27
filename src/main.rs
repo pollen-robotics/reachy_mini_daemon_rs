@@ -181,7 +181,6 @@ fn main() {
             if !QUIT.load(Ordering::SeqCst) {
                 return glib::ControlFlow::Continue;
             }
-            motors.stop();
             apps::stop_on_exit();
             sidecar::stop();
             let done = main_loop.clone();
