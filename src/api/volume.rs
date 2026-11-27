@@ -6,14 +6,12 @@
 //! Commands run as gio subprocesses: the main loop never waits on them.
 
 use std::ffi::OsStr;
-use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
 use soup::gio;
 use utoipa::{OpenApi, ToSchema};
 
 use crate::api::rest::{HttpError, error, reply, route};
-use crate::control::motors::Motors;
 
 #[derive(OpenApi)]
 #[openapi(paths(get_volume, set_volume, get_microphone_volume, set_microphone_volume))]
@@ -179,12 +177,7 @@ fn read(msg: &soup::ServerMessage, device: Device, failed: &'static str) {
     });
 }
 
-fn write(
-    msg: &soup::ServerMessage,
-    device: Device,
-    failed: &'static str,
-    then: impl FnOnce() + 'static,
-) {
+fn write(msg: &soup::ServerMessage, device: Device, failed: &'static str) {
     let body = msg.request_body().and_then(|b| b.flatten());
     let req = serde_json::from_slice::<VolumeRequest>(body.as_deref().unwrap_or_default())
         .ok()
@@ -196,7 +189,6 @@ fn write(
     later(msg, async move {
         if set(device, req.volume).await {
             reply(&m, 200, &response(req.volume));
-            then();
         } else {
             error(&m, 500, failed);
         }
@@ -210,12 +202,10 @@ fn get_volume(msg: &soup::ServerMessage) {
     read(msg, Device::Speaker, "Failed to get volume")
 }
 
-/// Set the output volume level and play a test sound.
+/// Set the output volume level.
 #[utoipa::path(post, path = "/api/volume/set", request_body = VolumeRequest, responses((status = 200, body = VolumeResponse), (status = 422, body = HttpError), (status = 500, body = HttpError)))]
-fn set_volume(msg: &soup::ServerMessage, motors: Rc<Motors>) {
-    write(msg, Device::Speaker, "Failed to set volume", move || {
-        crate::api::sounds::play(&motors, "impatient1.wav");
-    })
+fn set_volume(msg: &soup::ServerMessage) {
+    write(msg, Device::Speaker, "Failed to set volume")
 }
 
 /// Get the current microphone input volume level.
@@ -227,17 +217,15 @@ fn get_microphone_volume(msg: &soup::ServerMessage) {
 /// Set the microphone input volume level.
 #[utoipa::path(post, path = "/api/volume/microphone/set", request_body = VolumeRequest, responses((status = 200, body = VolumeResponse), (status = 422, body = HttpError), (status = 500, body = HttpError)))]
 fn set_microphone_volume(msg: &soup::ServerMessage) {
-    write(msg, Device::Mic, "Failed to set microphone volume", || ())
+    write(msg, Device::Mic, "Failed to set microphone volume")
 }
 
 /// Adds the /api/volume routes to `server`.
-pub fn register(server: &soup::Server, motors: Rc<Motors>) {
+pub fn register(server: &soup::Server) {
     route(server, "GET", "/api/volume/current", |msg, _| {
         get_volume(msg)
     });
-    route(server, "POST", "/api/volume/set", move |msg, _| {
-        set_volume(msg, motors.clone())
-    });
+    route(server, "POST", "/api/volume/set", |msg, _| set_volume(msg));
     route(server, "GET", "/api/volume/microphone/current", |msg, _| {
         get_microphone_volume(msg)
     });

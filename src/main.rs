@@ -141,7 +141,7 @@ fn main() {
     rest::register(&server, motors.clone(), wireless);
     moves::register(&server, motors.clone());
     sounds::register(&server, motors.clone(), media.clone());
-    volume::register(&server, motors.clone());
+    volume::register(&server);
     logs::register(&server);
     channel::register(&server);
     apps::init(&motors);

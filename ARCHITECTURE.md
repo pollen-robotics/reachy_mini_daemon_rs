@@ -636,7 +636,7 @@ volume_control_linux's ALSA backend does (no GStreamer element drives a
 hardware mixer), as `gio::Subprocess`es so the main loop never waits. At
 start the index-1 controls go to 100%, as Python's init. Routes
 `/api/volume/{current,set}` and `/api/volume/microphone/{current,set}`
-(set plays impatient1 as Python), and the four data-channel commands; a
+(set plays no test sound, as Python since #1325), and the four data-channel commands; a
 volume over 100 fails to parse, as Python's ge/le. Same values as the
 Python daemon on the robot (speaker 62, mic 100).
 ### Phase 3: state extras + tracking
