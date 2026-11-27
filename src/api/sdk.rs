@@ -227,9 +227,9 @@ pub fn handle(motors: &Rc<Motors>, media: &Media, text: &[u8], peer: Option<&str
         Ok(v) => v,
         Err(e) => return reply(json!({"error": format!("Invalid command: {e}")})),
     };
-    // looks_like_jsonrpc: apps.* and the running app's methods, the sidecar's.
+    // looks_like_jsonrpc: apps.* and the running app's methods.
     if value["jsonrpc"] == "2.0" {
-        return crate::api::sidecar::rpc(&value, reply);
+        return crate::api::apps::rpc(&value, reply);
     }
     let kind = value["type"].as_str().unwrap_or_default().to_owned();
     // Fire-and-forget: answered by broadcasts, if at all.

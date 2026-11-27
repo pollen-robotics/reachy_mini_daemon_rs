@@ -4,6 +4,8 @@
 //! channel's commands and their wire contract.
 
 pub mod app_lock;
+pub mod app_rpc;
+pub mod apps;
 pub mod guard;
 pub mod logs;
 pub mod protocol;

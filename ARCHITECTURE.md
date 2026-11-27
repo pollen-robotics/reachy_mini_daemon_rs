@@ -66,10 +66,22 @@ axum.
   the reachy_mini repo (branch `rust_daemon_sidecar`), reusing the routers,
   `AppManager` and `JsonRpcRelay` as they are. Rust proxies `/api/apps`,
   `/api/hf-auth`, `/api/telemetry`, `/update`, `/wifi`, `/cache` (redirects
-  passed through for OAuth) and bridges JSON-RPC frames (`apps.*`, a running
-  app's methods) over one WebSocket, `/internal/rpc`: `{client, frame}` in,
-  the reply back to its client, `client: null` a notification to every
-  client. No sidecar: a JSON-RPC call is answered `unavailable` at once.
+  passed through for OAuth) and bridges the `apps.*` JSON-RPC frames it
+  doesn't answer itself over one WebSocket, `/internal/rpc`: `{client,
+  frame}` in, the reply back to its client, `client: null` a notification to
+  every client. No sidecar: such a call is answered `unavailable` at once.
+  The runtime path is the daemon's alone (2026-11-27, `src/api/apps.rs`,
+  `app_rpc.rs`), so a conversation never crosses the sidecar: it runs the
+  app (`apps_venv/bin/python -u -m <module>`, the module from the
+  distributions' `entry_points.txt`, `PR_SET_PDEATHSIG` and its own process
+  group; stop = SIGINT, the group killed after 20 s, then back to the init
+  pose unless asleep), answers `apps.start/stop/restart/status` and the
+  REST start/stop/restart/status routes (soup prefers them to the proxied
+  prefix), and relays every other JSON-RPC frame to the app's own `/rpc`
+  (its `custom_app_url`, read from its `main.py`) under relay ids, the
+  app's notifications to every client. The sidecar installs, lists and
+  updates apps; its `DaemonApps` asks the daemon's routes for the running
+  app and to stop it before changing its files.
   Not proxied: `/update/ws/logs` (the Rust update channel replaces it) and
   the dead prefixes (`/api/kinematics`, `/api/audio/config`,
   `/apps/ws/apps-manager`). Rust in front because the hot paths
@@ -245,9 +257,9 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   OS image come later, separately. App lock (`src/api/app_lock.rs`,
   2026-10-28): RobotAppLock's state lives in the daemon, the local app's
   name plus, per central peer, whether it holds the slot (admitted while no
-  app ran). The sidecar's `AppManager` takes and gives back the slot over
-  `/internal/app-lock/{acquire,release}` (modes try, evict, keep: Python's
-  three acquire methods). Evicting marks the holders `evicted` in
+  app ran). Starting an app takes the slot in one of Python's three acquire
+  modes (try, evict, keep: `start-app/no-evict`, `start-app`, JSON-RPC);
+  its exit gives it back. Evicting marks the holders `evicted` in
   `/internal/sessions`; the server, polling it each second while central
   sessions run, ends them with `local_app_started` (Python awaited the
   teardown before spawning the app; here it lands within a second). A
@@ -329,7 +341,8 @@ reachy_mini_daemon/            # this repo, one crate
   src/control/                 # motor + IMU pipelines and what they play: motors, moves, record, imu, hub
   src/media/                   # camera/mic/WebRTC pipeline (mod.rs), data channels, TURN, tracking, speaker
   src/api/                     # SoupServer side: protocol, sdk (/ws/sdk + dispatch), rest, guard, sounds,
-                               #   volume, logs, uploads, app_lock, sidecar (spawn, proxy, rpc bridge)
+                               #   volume, logs, uploads, app_lock, apps (the running app), app_rpc
+                               #   (relay to its /rpc), sidecar (spawn, proxy, apps.* bridge)
   docker/                      # reachy_mini_gst's images + libsoup-3.0-dev (native and arm64)
 ../reachy_mini_gst/            # plugin, path dependency, linked as rlib; gets reachymix + element changes
 ```
@@ -883,7 +896,12 @@ the LAN then evicted a fresh session, the SDK showing "a local Python app
 started" 0.9 s later; the idle reset followed each app exit, and the
 sidecar exits with the daemon. The conversation app's own JSON-RPC through
 the sidecar: `conversation.status` answered, and 167 level, 25 activity, 3
-turn, 1 transcript notifications reached the JS client in 10 s. Token
+turn, 1 transcript notifications reached the JS client in 10 s. Since
+2026-11-27 the daemon runs the app and relays to its /rpc itself:
+`tests/compat/apps.py` on a Wireless (a LAN data-channel client) got
+`conversation.status` 9.5 s after `apps.start` and 172 notifications in
+10 s, and started and stopped the app over JSON-RPC and REST; the app died
+with a SIGKILLed daemon (the sidecar still outlives it). Token
 watch done: a signed-out store took the robot off central (the server
 left at once, central dropped it within its lease) and TURN noticed; the
 store restored, both were back within a second. The native apps'

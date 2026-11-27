@@ -3,11 +3,12 @@
 //! The Python sidecar (reachy_mini.daemon.app.sidecar): what the daemon
 //! doesn't do yet, the apps, HF sign-in, telemetry settings, update, Wi-Fi
 //! and cache. Spawned, and respawned, from `REACHY_SIDECAR` (its command
-//! line), it serves 127.0.0.1:8001. Its routes are proxied; the clients'
-//! JSON-RPC frames (`apps.*`, a running app's methods) go to its
+//! line), it serves 127.0.0.1:8001. Its routes are proxied, but the ones the
+//! daemon answers itself (apps.rs: starting and stopping the app); the
+//! clients' `apps.*` frames that aren't the daemon's go to its
 //! `/internal/rpc` over one WebSocket, each reply back to its caller and
-//! each notification to every client. Its AppManager takes the app slot
-//! through app_lock.rs.
+//! each notification to every client. It runs no app: to install over one,
+//! it asks the daemon for the running app and to stop it.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -68,7 +69,7 @@ pub fn start(server: &soup::Server) {
     dial();
 }
 
-/// Daemon.stop's app_manager.close: SIGTERM, and the sidecar stops its app.
+/// The daemon is quitting: SIGTERM.
 // shortcut: a daemon killed outright leaves it running, still on :8001.
 pub fn stop() {
     STOPPING.set(true);
@@ -90,9 +91,6 @@ fn spawn(argv: Vec<String>) {
         // Taken by stop(): not to be respawned.
         if PROCESS.take().is_some() {
             eprintln!("sidecar: exited, restarting in {RETRY:?}");
-            // shortcut: its app, if any, may outlive it (nothing kills a
-            // child with its parent); the slot is freed all the same.
-            crate::api::app_lock::release();
             glib::timeout_add_local_once(RETRY, move || spawn(argv));
         }
     });
@@ -138,18 +136,15 @@ fn redial() {
 
 /// The relay's error when the sidecar isn't there to answer.
 fn unavailable(id: &Value) -> Value {
-    json!({
-        "jsonrpc": "2.0",
-        "id": id,
-        "error": {
-            "code": -32000,
-            "message": "The robot's apps service is not running",
-            "data": {"reason": "unavailable"},
-        },
-    })
+    crate::api::apps::rpc_error(
+        id,
+        -32000,
+        "The robot's apps service is not running",
+        "unavailable",
+    )
 }
 
-/// A client's JSON-RPC frame (Backend._jsonrpc_handler). Main loop.
+/// A client's `apps.*` frame the daemon doesn't answer (apps::rpc). Main loop.
 pub fn rpc(frame: &Value, reply: Reply) {
     let id = frame.get("id").filter(|i| !i.is_null()).cloned();
     let sent = RPC.with_borrow(|conn| {
