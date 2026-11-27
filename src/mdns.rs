@@ -28,13 +28,19 @@ thread_local! {
     static RENAME: RefCell<Option<Rename>> = RefCell::default();
 }
 
-/// utils/robot_name.get_robot_name: the persisted rename, if any.
+/// utils/robot_name.get_robot_name: the persisted rename, if any; a rename
+/// from before the move to the config dir still counts.
 pub fn stored_name() -> Option<String> {
-    std::fs::read_to_string(crate::config::robot_name_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v["name"].as_str().map(|n| n.trim().to_owned()))
-        .filter(|n| !n.is_empty())
+    use crate::config::{legacy_robot_name_path, robot_name_path};
+    [robot_name_path(), legacy_robot_name_path()]
+        .iter()
+        .find_map(|path| {
+            std::fs::read_to_string(path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                .and_then(|v| v["name"].as_str().map(|n| n.trim().to_owned()))
+                .filter(|n| !n.is_empty())
+        })
 }
 
 /// The persisted rename, else `--robot-name`'s default.

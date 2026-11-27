@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! The Python daemon's files under the user's config dir, at its paths so
-//! both daemons share them. Python is not uniform: startup_app_config goes
-//! through platformdirs (XDG_CONFIG_HOME), robot_name.py hard-codes ~/.config.
+//! The Python daemon's files under the user's config dir (platformdirs,
+//! XDG_CONFIG_HOME), at its paths so both daemons share them.
 
 use std::path::PathBuf;
 
@@ -13,8 +12,13 @@ pub fn daemon_config_path() -> PathBuf {
     glib::user_config_dir().join("reachy_mini/daemon_config.json")
 }
 
-/// utils/robot_name.py's state file.
+/// utils/robot_name.py's state file, written here, read first.
 pub fn robot_name_path() -> PathBuf {
+    glib::user_config_dir().join("reachy_mini/robot_name.json")
+}
+
+/// Where it lived up to reachy_mini#1568, read when the other has no name.
+pub fn legacy_robot_name_path() -> PathBuf {
     glib::home_dir().join(".config/reachy_mini/robot_name.json")
 }
 
