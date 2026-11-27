@@ -315,6 +315,29 @@ impl Motors {
         (last(&self.joints), last(&self.pose))
     }
 
+    /// The target (head 4x4 row-major, body yaw, antennas; the running move's
+    /// while one runs) and the 9 goals last sent to the motors; each empty
+    /// before the first.
+    pub fn targets(&self) -> (Vec<f64>, Vec<f64>) {
+        let doubles = |name| -> Vec<f64> {
+            self.mix
+                .property::<gst::Array>(name)
+                .iter()
+                .filter_map(|v| v.get().ok())
+                .collect()
+        };
+        let head = doubles("head");
+        let target = if head.len() == 16 {
+            let mut t = head;
+            t.push(self.mix.property("body-yaw"));
+            t.extend(doubles("antennas"));
+            t
+        } else {
+            Vec::new()
+        };
+        (target, last(&self.sink))
+    }
+
     /// set_target / set_full_target: any subset of the three parts.
     pub fn set_target(
         &self,

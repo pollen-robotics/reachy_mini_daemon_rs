@@ -57,6 +57,13 @@ assert full.head_pose is not None and full.head_joints and len(full.antennas_pos
 print(f"/api/state/full: yaw {full.head_pose.yaw:.3f}, body {full.body_yaw:.3f}, imu {full.imu}")
 matrix = FullState.model_validate(call("/api/state/full?use_pose_matrix=true")[1])
 assert len(matrix.head_pose.m) == 16, matrix
+# Raw: an older FullState would drop the target_* fields silently.
+flags = "with_target_head_pose=true&with_target_head_joints=true&with_target_body_yaw=true&with_target_antenna_positions=true"
+targets = call(f"/api/state/full?{flags}")[1]
+assert targets["target_head_pose"] is None or "yaw" in targets["target_head_pose"], targets
+assert targets["target_head_joints"] is None or len(targets["target_head_joints"]) == 7, targets
+assert targets["target_antennas_position"] is None or len(targets["target_antennas_position"]) == 2, targets
+print(f"/api/state/full targets: {targets['target_head_pose']}, joints {targets['target_head_joints']}")
 
 for mode in ("enabled", "disabled"):
     code, body = call(f"/api/motors/set_mode/{mode}", "POST")

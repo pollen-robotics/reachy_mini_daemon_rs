@@ -126,10 +126,15 @@ struct FullState {
     doa: Option<Doa>,
     /// With `with_imu`, null without an IMU.
     imu: Option<ImuData>,
+    /// The commanded target, before tracking and offsets; null before any.
+    target_head_pose: Option<AnyPose>,
+    /// IK of the target with tracking and offsets: the goals sent to the motors.
+    target_head_joints: Option<Vec<f64>>,
+    target_body_yaw: Option<f64>,
+    target_antennas_position: Option<Vec<f64>>,
 }
 
-/// routers/state.get_full_state's flags. The target_* ones are accepted and
-/// ignored: FullState has no field for them, in Python either.
+/// routers/state.get_full_state's flags.
 #[derive(IntoParams)]
 #[into_params(parameter_in = Query)]
 struct FullStateQuery {
@@ -149,6 +154,14 @@ struct FullStateQuery {
     with_imu: bool,
     #[param(default = false)]
     with_doa: bool,
+    #[param(default = false)]
+    with_target_head_pose: bool,
+    #[param(default = false)]
+    with_target_head_joints: bool,
+    #[param(default = false)]
+    with_target_body_yaw: bool,
+    #[param(default = false)]
+    with_target_antenna_positions: bool,
 }
 
 impl FullStateQuery {
@@ -167,6 +180,10 @@ impl FullStateQuery {
             use_pose_matrix: flag("use_pose_matrix", false),
             with_imu: flag("with_imu", false),
             with_doa: flag("with_doa", false),
+            with_target_head_pose: flag("with_target_head_pose", false),
+            with_target_head_joints: flag("with_target_head_joints", false),
+            with_target_body_yaw: flag("with_target_body_yaw", false),
+            with_target_antenna_positions: flag("with_target_antenna_positions", false),
         }
     }
 }
@@ -371,6 +388,19 @@ fn get_full_state(motors: &Motors, q: &FullStateQuery) -> FullState {
         s.head_joints = q.with_head_joints.then(|| joints[..7].to_vec());
         s.body_yaw = q.with_body_yaw.then_some(joints[0]);
         s.antennas_position = q.with_antenna_positions.then(|| joints[7..9].to_vec());
+    }
+    let (target, goals) = motors.targets();
+    if target.len() == 19 {
+        s.target_head_pose = q
+            .with_target_head_pose
+            .then(|| as_any_pose(&target, q.use_pose_matrix));
+        s.target_body_yaw = q.with_target_body_yaw.then_some(target[16]);
+        s.target_antennas_position = q
+            .with_target_antenna_positions
+            .then(|| target[17..].to_vec());
+    }
+    if goals.len() == 9 {
+        s.target_head_joints = q.with_target_head_joints.then(|| goals[..7].to_vec());
     }
     s
 }
