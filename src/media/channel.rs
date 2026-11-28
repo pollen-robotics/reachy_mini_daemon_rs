@@ -67,6 +67,18 @@ thread_local! {
     static CONTEXT: RefCell<Option<(Rc<Motors>, Rc<Media>)>> = const { RefCell::new(None) };
     static POSE_TIMER: Cell<bool> = const { Cell::new(false) };
     static SEQ: Cell<u64> = const { Cell::new(0) };
+    /// The daemon is quitting: no links reported any more.
+    static LEAVING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The daemon is quitting: `/internal/sessions` answers 503, which the
+/// signalling server's next check (each second) takes for the robot going
+/// away, ending the central sessions with `robot_stopping` while their link
+/// is still up. True if one runs: the media must wait for that, or the
+/// client sees its link drop first and re-dials. Main loop.
+pub fn leave() -> bool {
+    LEAVING.set(true);
+    PEERS.with_borrow(|peers| peers.keys().any(|id| id.starts_with("central:")))
 }
 
 /// What the commands act on. Main loop, before media starts.
@@ -207,9 +219,16 @@ fn on_message(peer: &str, channel: WebRTCDataChannel, text: String) {
 }
 
 /// `{peer: {live, age_s, evicted}}` for each consumer, to
-/// reachy-mini-signalling's session gate, which ends evicted sessions.
+/// reachy-mini-signalling's session gate, which ends evicted sessions. 503
+/// while the daemon is quitting: the robot is going away. Not while its media
+/// is lent: a local app that releases it right after taking the robot would
+/// turn `local_app_started` into `robot_stopping` (Python says the latter on
+/// a release).
 pub fn register(server: &soup::Server) {
     crate::api::rest::route(server, "GET", "/internal/sessions", |msg, _| {
+        if LEAVING.get() {
+            return crate::api::rest::error(msg, 503, "Robot stopping");
+        }
         let links: serde_json::Map<String, serde_json::Value> = PEERS.with_borrow(|peers| {
             peers
                 .iter()

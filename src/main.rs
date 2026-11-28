@@ -15,6 +15,7 @@ mod graph;
 mod mdns;
 mod media;
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -176,6 +177,9 @@ fn main() {
         // Daemon.stop's reset_to_sleep: back to sleep, limp, then quit; never
         // longer than EXIT_SLEEP, a stuck move can't hold the exit.
         const EXIT_SLEEP: Duration = Duration::from_secs(10);
+        // The signalling server's check (1 s) and central's relay to the
+        // client, before the media goes (Python's relay-first stop, bounded).
+        const TELL_CENTRAL: Duration = Duration::from_millis(2500);
         let (main_loop, motors) = (main_loop.clone(), motors.clone());
         glib::timeout_add_local(Duration::from_millis(100), move || {
             if !QUIT.load(Ordering::SeqCst) {
@@ -183,8 +187,25 @@ fn main() {
             }
             apps::stop_on_exit();
             sidecar::stop();
-            let done = main_loop.clone();
-            idle::reset_to_sleep(&motors, move || done.quit());
+            // Quits once both the reset and the clients' notice are over.
+            let pending = Rc::new(Cell::new(2));
+            let finish = {
+                let (pending, main_loop) = (pending.clone(), main_loop.clone());
+                move || {
+                    pending.set(pending.get() - 1);
+                    if pending.get() == 0 {
+                        main_loop.quit();
+                    }
+                }
+            };
+            let wait = if channel::leave() {
+                TELL_CENTRAL
+            } else {
+                Duration::ZERO
+            };
+            let told = finish.clone();
+            glib::timeout_add_local_once(wait, told);
+            idle::reset_to_sleep(&motors, finish);
             let late = main_loop.clone();
             glib::timeout_add_local_once(EXIT_SLEEP, move || late.quit());
             glib::ControlFlow::Break

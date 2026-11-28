@@ -249,7 +249,18 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   (`robot_busy_local`) unless every running one is a ghost (settled 10 s,
   not live), which it ends (`superseded`); it keeps a session central drops
   without a reason while its link is live. No answer from the daemon: no
-  ghosts. Why
+  ghosts. The robot going away (reachy_mini 43d32e867f): a quitting daemon
+  answers 503 and, if a central session runs, keeps its media up 2.5 s; the
+  server's next check (each second) sends central `robot_stopping` for each
+  session while its link still runs, ignores central's echo of it, refuses
+  new sessions with the same reason, and lets the media stop close them.
+  Ending them first would drop the link before the client hears why, and it
+  re-dials (robot-tested 2026-11-28). A daemon killed outright is seen when
+  the session ends: late, but with the reason. Media lent to an app is not
+  a 503 (Python says `robot_stopping` then): a `no_media` app releases it
+  right after evicting the session, which must end with `local_app_started`.
+  The phone app still re-dials after `robot_stopping`, with the Python
+  daemon too: its side, not ours. Why
   (vs a composite signaller in the daemon): no static webrtc plugin nor tokio
   in the daemon, the robot stays on central across daemon restarts, and
   other producers (an app's own stream) can register, as on Reachy 2
