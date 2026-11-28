@@ -396,7 +396,7 @@ async fn back_to_init() {
         m.set_torque(false, None);
         return eprintln!("apps: robot asleep, left limp");
     }
-    m.set_torque(true, None);
+    m.enable_all();
     // wake_up's scaling: a short lift when close, never a crawl from far.
     let far = if pose.len() >= 16 {
         magic_distance(&pose, &IDENTITY)

@@ -382,6 +382,14 @@ impl Motors {
         self.sink.set_property_from_str("mode", mode);
     }
 
+    /// set_motor_control_mode(Enabled) from any state (reset_to_init): even
+    /// when already enabled, so motors an app turned off one by one come back
+    /// too, goals pinned to the present pose.
+    pub fn enable_all(&self) {
+        self.mix.set_property("pin", true);
+        self.sink.set_property_from_str("mode", "enabled");
+    }
+
     /// set_wobbling: sounds and clients' audio sway the head; off, the
     /// offsets back to zero, as Python's.
     pub fn set_wobbling(&self, enabled: bool) {

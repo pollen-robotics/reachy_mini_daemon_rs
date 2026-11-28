@@ -98,7 +98,7 @@ pub fn reset_to_sleep(m: &Rc<Motors>, done: impl FnOnce() + 'static) {
 }
 
 fn sleep(m: &Rc<Motors>, done: impl FnOnce() + 'static) {
-    m.set_torque(true, None);
+    m.enable_all();
     moves::play(
         m,
         moves::goto_sleep(m),
