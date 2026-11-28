@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gstreachymini::pose::{SLEEP_HEAD_POSE, magic_distance};
 
@@ -32,6 +32,15 @@ thread_local! {
     /// The daemon is quitting: its reset is not a newcomer's to cut, or the
     /// head stays powered wherever the cut left it.
     static EXITING: Cell<bool> = const { Cell::new(false) };
+    /// No idle reset before then: a requested app stop resets the robot
+    /// itself, and its app leaving must not put it to sleep (#1488).
+    static QUIET_UNTIL: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// No idle reset for `d`, plus the grace of a client leaving at its end:
+/// the caller resets the robot itself. Main loop.
+pub fn hold_off(d: Duration) {
+    QUIET_UNTIL.set(Some(Instant::now() + d + GRACE * 2));
 }
 
 /// Daemon.stop's reset_to_sleep, which no client cuts. Main loop.
@@ -128,7 +137,7 @@ pub fn client_left() {
     }
     let id = glib::timeout_add_local_once(GRACE, || {
         PENDING.take();
-        if CLIENTS.get() > 0 {
+        if CLIENTS.get() > 0 || QUIET_UNTIL.get().is_some_and(|t| Instant::now() < t) {
             return;
         }
         if let Some(m) = MOTORS.with_borrow(Clone::clone)

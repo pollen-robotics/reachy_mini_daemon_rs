@@ -350,6 +350,9 @@ async fn stop() -> Result<(), String> {
     let crashed = app.state == State::Error;
     set_state(&app.process, State::Stopping, app.error.clone());
     if !crashed {
+        // Its SDK connection closing must not start the idle reset: the
+        // robot goes back to init here, not to sleep (#1488).
+        crate::control::idle::hold_off(STOP_TIMEOUT);
         let pid: Option<i32> = app.process.identifier().and_then(|p| p.parse().ok());
         app.process.send_signal(SIGINT);
         let p = app.process.clone();
@@ -371,6 +374,8 @@ async fn stop() -> Result<(), String> {
         }
     }
     back_to_init().await;
+    // Down to a disconnect noticed late; then idle resets apply again.
+    crate::control::idle::hold_off(Duration::ZERO);
     CURRENT.with_borrow_mut(|c| {
         if c.as_ref().is_some_and(|a| a.process == app.process) {
             *c = None;
