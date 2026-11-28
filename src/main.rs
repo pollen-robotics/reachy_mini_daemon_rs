@@ -205,7 +205,7 @@ fn main() {
             };
             let told = finish.clone();
             glib::timeout_add_local_once(wait, told);
-            idle::reset_to_sleep(&motors, finish);
+            idle::reset_for_exit(&motors, finish);
             let late = main_loop.clone();
             glib::timeout_add_local_once(EXIT_SLEEP, move || late.quit());
             glib::ControlFlow::Break

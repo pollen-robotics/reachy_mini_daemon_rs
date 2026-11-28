@@ -29,6 +29,15 @@ thread_local! {
     /// The reset's own move is playing: a new client cuts it, as Python's
     /// cancelled task lets the newcomer take over.
     static RESETTING: Cell<bool> = const { Cell::new(false) };
+    /// The daemon is quitting: its reset is not a newcomer's to cut, or the
+    /// head stays powered wherever the cut left it.
+    static EXITING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Daemon.stop's reset_to_sleep, which no client cuts. Main loop.
+pub fn reset_for_exit(m: &Rc<Motors>, done: impl FnOnce() + 'static) {
+    EXITING.set(true);
+    reset_to_sleep(m, done);
 }
 
 /// Main loop, at startup.
@@ -100,7 +109,8 @@ pub fn client_joined() {
     if let Some(id) = PENDING.take() {
         id.remove();
     }
-    if RESETTING.replace(false)
+    if !EXITING.get()
+        && RESETTING.replace(false)
         && let Some(m) = MOTORS.with_borrow(Clone::clone)
     {
         m.stop();
