@@ -952,6 +952,37 @@ to port; startup-app antenna watcher, Rust binary update channel, then apps/HF O
 (`reachywobble` moved to phase 3).
 Lite and desktop OS after that.
 
+### Navigation on a base (Navette), started 2026-12-01
+Decided: [Navette](https://github.com/pollen-robotics/Navette) (one camera:
+floor mask, virtual laser scan, occupancy grid, frontier exploration or a
+joystick, collision monitor) becomes a service of this daemon, offered when
+the robot sits on a base (the Poussah hoverboard first). It replaces
+Navette's Python runtime with GStreamer elements; its Rust core
+(navette-core) stays the logic, a git dependency of reachy_mini_gst. Both
+repos have a `navette` branch (this one only adds this section and the
+lock); the design, the measurements and the next steps are in
+reachy_mini_gst's `docs/NAVETTE.md`.
+
+Done there: `navscan` (the floor model's logits from `onnxinference` to a
+scan), `navigator` (one `Navigator::step` per scan, the map's owner),
+`navcontrol` (START / STOP, stale-perception watchdog, speed cap, 20 Hz on
+the pipeline clock), each tested against the core, the whole chain run on
+the robot camera with nothing driving (`robot/navette.sh`).
+
+What changes here, in order: (1) the tracking branch moves to a 320x192
+second stream (the ISP gives it directly, same view as the main stream)
+and YuNet to a 320x192 copy, so the floor model shares it: both at full
+rate, plus the scan, took 99% of a core on a Wireless (one process); (2) a
+navigation bin like the tracking one: `tee ! valve ! videorate 15/2 !
+v4l2convert ! onnxinference (floor) ! navscan ! navigator ! navcontrol !
+<base sink>`, built when a base is found, its 'up' and camera height from
+`reachyimusrc` and the measured pose (`intersink "measured-pose"`); (3) an
+API mirroring Navette's page: start / stop, behaviour, joystick
+(`navigator`'s `set-request`), status, the `navcontrol-halt` reasons; (4)
+the base's source and sink (odometry, commands, dead-man), from Navette's
+`robots/reachy_poussah/` adapter. Nothing drives the base or the head
+without a human's go (Navette's rule).
+
 ## Verification
 
 - Harness tests with Python refs for every new/changed element; pty mock-bus

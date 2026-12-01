@@ -928,6 +928,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "navette-core"
+version = "0.1.0"
+source = "git+https://github.com/pollen-robotics/Navette#f31ab521c222241142cd6eb370f94533b998e55e"
+
+[[package]]
 name = "nix"
 version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1116,6 +1121,7 @@ dependencies = [
  "gstreamer-base",
  "gstreamer-video",
  "nalgebra",
+ "navette-core",
  "reachy-mini-motor-controller",
  "reachy_mini_rust_kinematics",
  "serde",
