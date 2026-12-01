@@ -1125,6 +1125,7 @@ dependencies = [
 [[package]]
 name = "reachy-mini-motor-controller"
 version = "1.6.0"
+source = "git+https://github.com/pollen-robotics/reachy-mini-motor-controller?branch=optional-python#c18bc931d6c5a0a62af9ee5bb967cd745f71d91f"
 dependencies = [
  "clap",
  "env_logger 0.11.11",
@@ -1136,6 +1137,7 @@ dependencies = [
 [[package]]
 name = "reachy_mini_rust_kinematics"
 version = "1.0.3"
+source = "git+https://github.com/pollen-robotics/reachy_mini_rust_kinematics?branch=optional-python#2051dc3b6066e4c962c1130aafc5c51427bfcb68"
 dependencies = [
  "env_logger 0.11.11",
  "nalgebra",

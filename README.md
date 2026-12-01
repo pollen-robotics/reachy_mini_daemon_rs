@@ -32,9 +32,11 @@ run reachy-mini-daemon:cross cross cargo build --release --target aarch64-unknow
 ```
 
 The workspace root is mounted read-only because the crate path-depends on
-`../reachy_mini_gst` and, through it, on the `optional-python` worktrees of
-`reachy_mini_rust_kinematics` and `reachy_mini_motor_controller`; this
-checkout is mounted writable on top for `Cargo.lock`. `HOME` is set because
+`reachy_mini_gst`, cloned next to this repo's folder (`../../reachy_mini_gst`
+from this checkout); this checkout is mounted writable on top for
+`Cargo.lock`. Through it come the `optional-python` branches of
+`reachy_mini_rust_kinematics` and `reachy-mini-motor-controller`, git
+dependencies pinned by `Cargo.lock`. `HOME` is set because
 the gio GNOME proxy module complains loudly without one.
 
 ## The whole graph
