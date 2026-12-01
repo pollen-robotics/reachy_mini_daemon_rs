@@ -15,7 +15,8 @@ orchestrator, drop-in compatible with the Python and JS SDKs.
   reply shape that differs from Python's breaks a shipped SDK.
 - Build and test through the Docker images (README). Before committing:
   `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
-- Nothing runs on the robot without asking; the robot side uses
-  `/tmp/reachy_gst` staging as in `reachy_mini_gst`.
+- Nothing runs on the robot without asking. Deploy and swap daemons with
+  `scripts/deploy.sh` and `scripts/robot/{start,restore}.sh` (README, "Try it
+  on a robot"); always restore the Python daemon after a test.
 - Bugs or cheap wins found in the Python daemon while porting go in
   `PYTHON_BACKPORTS.md` (where, what breaks, the fix), for backporting.

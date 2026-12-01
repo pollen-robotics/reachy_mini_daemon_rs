@@ -225,7 +225,7 @@ TRACKING (a branch of MEDIA, built with it, valve opened by set_head_tracking)
   sender pipeline.
 - Remote (decided 2026-10-27, replaces porting the relay): the signalling
   server becomes its own process, `reachy-mini-signalling`, in its own repo
-  (FabienDanieau/reachy_mini_signalling, workspace `reachy_mini_signalling/`),
+  (pollen-robotics/reachy_mini_signalling, workspace `reachy_mini_signalling/`),
   on gst-plugins-rs' stock `gst-plugin-webrtc-signalling` server and handler
   (tokio stays in that process). It serves LAN peers on `:8443` as today and
   brings central in as a second way in: each central session is a virtual
