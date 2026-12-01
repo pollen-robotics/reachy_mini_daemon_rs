@@ -994,6 +994,39 @@ messages/s to the control client, Rust ~100 (joints + head pose). Idle CPU
 includes the camera pipeline in both; libcamera's own threads are ~5.6% of
 Rust's.
 
+Again on 2026-12-01, the same Wireless and method, Python 1.15.1 against the
+Rust daemon at 42c369f, now counted with its signalling server and Python
+sidecar (all three processes summed). The loads are a raw `/ws/sdk` client
+for control and tracking (a `no_media` SDK client makes the daemon release its
+camera), and the SDK's WebRTC viewer (29 fps pulled, both daemons). Tracking
+saw a face the whole time in both; Rust's ran the ORT shim (1 thread) on
+the CPU provider: the deployed shim predated its XNNPACK support (built
+2026-10-12), so `ORT_SHIM_XNNPACK=1` did nothing.
+
+| Load | Daemon | CPU (1 core) | RSS | PSS | Threads | System busy |
+|---|---|---|---|---|---|---|
+| idle | Python | 37.0% | 179 MB | 166 MB | 33 | 18.4% |
+| idle | Rust | 20.8% | 220 MB | 198 MB | 45 | 4.5% |
+| SDK 50 Hz control | Python | 53.8% | 182 MB | 169 MB | 34 | 15.3% |
+| SDK 50 Hz control | Rust | 29.1% | 197 MB | 176 MB | 40 | 14.2% |
+| WebRTC viewer | Python | 136.8% | 202 MB | 185 MB | 58 | 37.6% |
+| WebRTC viewer | Rust | 90.4% | 220 MB | 195 MB | 66 | 32.1% |
+| face tracking | Python | 88.2% | 212 MB | 195 MB | 39 | 26.3% |
+| face tracking | Rust | 59.1% | 226 MB | 204 MB | 45 | 14.0% |
+
+Rust's CPU is the daemon alone: the signalling server takes 0.1% and the
+sidecar 0.2-0.3%. Its memory is mostly the sidecar (130 MB RSS, Python with
+reachy_mini imported); the daemon is 61-89 MB, the signalling server 7 MB.
+A second tracking run, same shim: 57.7%. XNNPACK (1 thread) cut the
+tracking pipeline from 47.8% to 41.2% at 10 fps in October
+(robot/ort-xnnpack), so expect ~6 points less with a current shim.
+Both now broadcast 150 messages/s to the control client. Startup to status
+200: Rust 0.39 s (the sidecar's routes come a few seconds later), Python
+6.1 s. Since October Rust gained the IMU, DoA at 20 Hz, the apps runner and
+the 6 V cap re-check; Python's numbers barely moved. System busy at idle
+differs mostly by the robot's state after boot (Python's run was its first
+minute).
+
 ## Open risks
 
 - `clocksync sync-to-first` on 1.26; `unixfdsrc` running-time alignment with
