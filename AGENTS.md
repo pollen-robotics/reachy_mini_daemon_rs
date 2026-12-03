@@ -18,5 +18,5 @@ orchestrator, drop-in compatible with the Python and JS SDKs.
 - Nothing runs on the robot without asking. Deploy and swap daemons with
   `scripts/deploy.sh` and `scripts/robot/{start,restore}.sh` (README, "Try it
   on a robot"); always restore the Python daemon after a test.
-- Bugs or cheap wins found in the Python daemon while porting go in
-  `PYTHON_BACKPORTS.md` (where, what breaks, the fix), for backporting.
+- Bugs or cheap wins found in the Python daemon while porting: tell the
+  user (where, what breaks, the fix); they are tracked outside this repo.

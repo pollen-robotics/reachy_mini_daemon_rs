@@ -80,7 +80,7 @@ a reboot wipes, and `restore.sh` starts the Python daemon again.
    ```
 
    Optionally, the ONNX Runtime built with XNNPACK (about 6 points of a core
-   less while tracking), from the private Pollen HF repo; without it, the
+   less while tracking), from the Pollen HF repo; without it, the
    shim uses the Python daemon's:
 
    ```sh
